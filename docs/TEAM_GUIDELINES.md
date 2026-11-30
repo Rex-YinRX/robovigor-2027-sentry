@@ -42,6 +42,17 @@
 4. **本地联调自测**（见第 4 节）后按规范写 Commit Message（`feat(模块):` / `fix(模块):` / `docs:`，严禁写 `update`、`111`）。
 5. **发起 PR 并填全模板**：说明改了什么、为什么改、有无新增依赖、本地怎么测的，队长审核合入后拉上小电脑实车测试。
 
+### PR 中的 AI 自动审查（CodeRabbit）使用说明
+本仓库已接入 **CodeRabbit**，队员发起 PR 后会自动在评论区生成中文改动总结、流程图与逐行修改建议（审查规则见 `.coderabbit.yaml`）。队员请按以下流程配合操作：
+1. **查看并处理建议**：逐条阅读 AI 留下的评论，合理的建议可直接点击评论下方的 **`Commit suggestion`** 一键采纳，或在本地修改后重新 `git push`；处理完毕后点击 **`Resolve conversation`**（规则要求所有评论解决后才能合入 `main`）。
+2. **常用评论区指令**（在 PR 对话框中直接回复即可触发）：
+   - `@coderabbitai review`：改完代码重新 push 后，让 AI 针对最新提交重新审一遍
+   - `@coderabbitai summary`：重新生成最新的 PR 总结
+   - `@coderabbitai resolve`：一键标记已解决的 AI 评论
+   - `@coderabbitai help`：查看全部可用命令
+3. **对某条意见有疑问**：可以直接在该条审查评论下方回复追问，AI 会结合代码上下文继续解释。
+4. **最终合入**：AI 只负责初审和提建议，不会自动合并；待 CI 变绿且 AI 评论全部处理后，再通知队长最终 Review 与 Merge。
+
 ---
 
 ## 3. Pull Request（PR）硬性红线
