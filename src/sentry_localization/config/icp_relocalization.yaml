@@ -1,0 +1,16 @@
+# ==============================================================================
+# icp_relocalization.yaml —— 启动区开局 ICP 重定位参数（输出稳定 map -> odom）
+# 启动位姿 (x, y, yaw)：map 系 FLU，yaw 逆时针为正；与 src/sentry_sim/config/sentry_simulation.yaml 出生点一致。
+# ==============================================================================
+relocalizer_node:
+  ros__parameters:
+    map_yaml: ""                      # 留空使用 sentry_navigation 安装的 rmul_2027 occupancy 地图
+    robot_color: "red"                # 红方出生 (1.25, 6.75)；蓝方 (10.75, 1.25)
+    red_start_pose: [1.25, 6.75, -0.7854]
+    blue_start_pose: [10.75, 1.25, 2.3562]
+    cloud_topic: /perception/obstacle_cloud
+    frames_to_accumulate: 6
+    rmse_ok: 0.10                     # 收敛阈值 (m)
+    inlier_ok: 0.55
+    recheck_period_sec: 5.0
+    recheck_jump_m: 0.25

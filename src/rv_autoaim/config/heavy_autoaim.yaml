@@ -1,0 +1,43 @@
+# ==============================================================================
+# heavy_autoaim.yaml —— 预留：2027 重装机器人 (robovigor-2027-heavy) 42mm 武器参数模板
+# 规则要点：42mm 初速上限 16.5 m/s，单发 10 金币 / +100 热量 / 200 伤害，有效法向 > 8.0 m/s
+# RL 扩展点：在重装仓库可将 solver_type 切换为 "residual_rl" (见 docs/future_rl_autoaim_plan.md)
+# ==============================================================================
+
+autoaim_node:
+  ros__parameters:
+    robot_type: "heavy"
+    default_self_color: "red"
+    solver_type: "traditional"            # 重装阶段可扩展切换为 "residual_rl"
+    detector:
+      backend: "auto"
+      model_path: "models/armor_detector/best_256n_legacy2026.onnx"
+      labels_yaml: "models/armor_detector/labels_2027.yaml"
+      conf_threshold: 0.52
+      enable_lightbar_refiner: true
+      min_lightbar_brightness: 115
+    geometry:
+      small_armor_width_m: 0.135
+      small_armor_height_m: 0.055
+      armor_pitch_rad: 0.261799
+      camera_matrix: [1666.67, 0.0, 640.0, 0.0, 1666.67, 512.0, 0.0, 0.0, 1.0]
+      dist_coeffs: [-0.0852, 0.1140, 0.0002, -0.0003, 0.0]
+      cam_in_gimbal_flu_m: [0.110, 0.000, 0.075]
+      muzzle_in_gimbal_flu_m: [0.220, 0.000, 0.000]
+    tracker:
+      type: "robot_ekf"
+      max_lost_sec: 0.25
+    ballistics:
+      bullet_speed_default_mps: 15.6      # 42mm 上限 16.5 m/s，留 0.9m/s 安全裕度
+      bullet_speed_min_mps: 12.0
+      bullet_speed_max_mps: 16.3
+      air_drag_coeff: 0.011               # 42mm 高尔夫凹坑弹丸空气阻力系数
+      min_effective_normal_mps: 8.0       # 规则表 3-7：42mm 有效检测法向速度 > 8 m/s
+      max_effective_range_m: 6.0
+    fire_control:
+      pipeline_latency_sec: 0.022
+      anti_top_omega_thresh_rad_s: 2.0
+      hit_window_scale: 0.50              # 42mm 极度惜弹，缩窄开火门限确保高命中率
+    web_monitor:
+      enable: false
+      port: 5000

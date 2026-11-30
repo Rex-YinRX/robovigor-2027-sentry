@@ -1,0 +1,79 @@
+# ==============================================================================
+# sentry_autoaim.yaml —— 2027 RMUL 3V3 哨兵机器人传统自瞄核心参数配置
+# 规则硬指标核对（《RMUL 2027 比赛规则手册》表 3-5、表 3-7）：
+#   - 17mm 弹丸初速上限 V0 = 25.0 m/s（超速立即锁枪 15s！额定调校 23.5 m/s）
+#   - 小装甲有效检测法向速度下限 = 12.0 m/s
+#   - 全场 1号重装 / 3号步兵 / 7号哨兵 100% 仅安装点阵屏小装甲模块 (135mm x 55mm)
+# ==============================================================================
+
+autoaim_node:
+  ros__parameters:
+    robot_type: "sentry"
+    default_self_color: "red"             # 下位机 GimbalState.robot_color 有效时自动覆盖
+
+    # 1. 检测器配置
+    detector:
+      backend: "auto"                     # "auto" (优先 .engine -> .onnx -> lightbar) | "lightbar_only"
+      model_path: "models/armor_detector/best_256n_legacy2026.onnx"
+      labels_yaml: "models/armor_detector/labels_2027.yaml"
+      conf_threshold: 0.45
+      nms_threshold: 0.45
+      enable_lightbar_refiner: true       # 开启 ROI 灯条四角点亚像素精修与灭灯尸体过滤
+      min_lightbar_brightness: 110        # 低于该亮度的灭灯战亡装甲板强制丢弃（省 750 发定额弹丸！）
+
+    # 2. 相机内参与相机->云台俯仰轴/枪口三维外参 (FLU: +X前, +Y左, +Z上, 单位 m)
+    geometry:
+      small_armor_width_m: 0.135
+      small_armor_height_m: 0.055
+      armor_pitch_rad: 0.261799           # 标准装甲板向上仰倾 15° (辅助 IPPE 双解消歧)
+      camera_matrix: [1666.67, 0.0, 640.0, 0.0, 1666.67, 512.0, 0.0, 0.0, 1.0]
+      dist_coeffs: [-0.0852, 0.1140, 0.0002, -0.0003, 0.0]
+      # 相机光学原点在 gimbal_pitch_link (FLU) 中的安装坐标 [x_fwd, y_left, z_up]
+      cam_in_gimbal_flu_m: [0.095, 0.000, -0.055]
+      # 枪口出膛点在 gimbal_pitch_link (FLU) 中的坐标 [x_fwd, y_left, z_up]
+      muzzle_in_gimbal_flu_m: [0.180, 0.000, 0.000]
+      yaw_zero_bias_rad: 0.0000
+      pitch_zero_bias_rad: 0.0000
+
+    # 3. 跟踪器参数 ("robot_ekf" 9维反小陀螺 EKF | "kalman_cv" 6维匀速保底 KF)
+    tracker:
+      type: "robot_ekf"
+      max_lost_sec: 0.35                  # 短暂遮挡保持预测外推最大时长
+      armor_num: 4                        # 2027 3V3 全员 4 块对称小装甲板
+      default_radius_m: 0.25
+      min_radius_m: 0.18
+      max_radius_m: 0.36
+      q_pos: 0.05
+      q_vel: 8.0
+      q_yaw: 0.08
+      q_vyaw: 25.0
+      q_radius: 0.001
+      r_xyz: 0.0025
+      r_yaw: 0.02
+
+    # 4. 弹道解算参数（已修复旧仓 sentry=12.0m/s 的致命错误！）
+    ballistics:
+      bullet_speed_default_mps: 23.5      # 留 1.5m/s 裕度严防 >25.0m/s 超速锁枪
+      bullet_speed_min_mps: 16.0
+      bullet_speed_max_mps: 24.8
+      air_drag_coeff: 0.019               # 17mm 塑料弹丸一维空气阻力系数 k (1/m)
+      gravity_mps2: 9.80665
+      min_effective_normal_mps: 12.0      # 规则表 3-7：法向速度 >12m/s 方可触发装甲受击检测
+      max_effective_range_m: 7.5
+
+    # 5. 超前预测、反小陀螺选板与动态窗口火控
+    fire_control:
+      pipeline_latency_sec: 0.018         # 采图+推理+串口+云台机电响应总补偿延迟 (18ms)
+      anti_top_omega_thresh_rad_s: 2.2    # |v_yaw| > 2.2 rad/s 判定敌车开启小陀螺，启用选板择机开火
+      max_orient_angle_rad: 0.65          # 仅击打朝向角偏差 < 37° 的正面旋转装甲板
+      hit_window_scale: 0.75              # 装甲板半宽投影角窗口缩放因子（越小越准，越大射频越高）
+      pitch_window_rad: 0.030
+      command_deadband_rad: 0.0           # 唯一死区配置点（默认 0.0 交由电控位置环处理，严禁串口二次死区）
+      default_patrol_scan_speed_rad_s: 1.4
+
+    # 6. 赛前有线调试 Web Monitor
+    web_monitor:
+      enable: false                       # 正式比赛设为 false 节省 CPU；有线快调时设为 true
+      host: "0.0.0.0"
+      port: 5000
+      jpeg_quality: 75

@@ -1,0 +1,39 @@
+# ==============================================================================
+# infantry_autoaim.yaml —— 预留：2027 步兵机器人 (robovigor-2027-infantry) 单板直迁模板
+# 使用说明：步兵单板 Orin Nano 无 Nano-B 节点，autoaim_node 自动处于操作手辅助锁敌模式
+# ==============================================================================
+
+autoaim_node:
+  ros__parameters:
+    robot_type: "infantry"
+    default_self_color: "red"
+    detector:
+      backend: "auto"
+      model_path: "models/armor_detector/best_256n_legacy2026.onnx"
+      labels_yaml: "models/armor_detector/labels_2027.yaml"
+      conf_threshold: 0.45
+      enable_lightbar_refiner: true
+      min_lightbar_brightness: 110
+    geometry:
+      small_armor_width_m: 0.135
+      small_armor_height_m: 0.055
+      armor_pitch_rad: 0.261799
+      camera_matrix: [1666.67, 0.0, 640.0, 0.0, 1666.67, 512.0, 0.0, 0.0, 1.0]
+      dist_coeffs: [-0.0852, 0.1140, 0.0002, -0.0003, 0.0]
+      cam_in_gimbal_flu_m: [0.090, 0.000, -0.050]
+      muzzle_in_gimbal_flu_m: [0.175, 0.000, 0.000]
+    tracker:
+      type: "robot_ekf"
+      max_lost_sec: 0.30
+    ballistics:
+      bullet_speed_default_mps: 23.5
+      air_drag_coeff: 0.019
+      min_effective_normal_mps: 12.0
+      max_effective_range_m: 8.5
+    fire_control:
+      pipeline_latency_sec: 0.016
+      anti_top_omega_thresh_rad_s: 2.2
+      hit_window_scale: 0.80
+    web_monitor:
+      enable: false
+      port: 5000

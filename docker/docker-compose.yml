@@ -1,0 +1,104 @@
+# ==============================================================================
+# docker-compose.yml —— 双 Orin Nano 实车与 PC 开发容器统一编排入口 ([队长专属])
+# 启动命令速查：
+#   1. Nano-A (自瞄板 192.168.10.1)：docker compose -f docker/docker-compose.yml --profile vision up -d
+#   2. Nano-B (导航板 192.168.10.2)：docker compose -f docker/docker-compose.yml --profile nav up -d
+#   3. 队员 PC 联合仿真自测：       docker compose -f docker/docker-compose.yml --profile dev-sim run --rm dev-sim
+# ==============================================================================
+name: robovigor-2027-sentry
+
+x-common-ros-env: &common-ros-env
+  ROS_DOMAIN_ID: "1"                                  # 哨兵固定 Domain 1（步兵=2，重装=3，严禁私改）
+  RMW_IMPLEMENTATION: "rmw_cyclonedds_cpp"
+  CYCLONEDDS_URI: "file:///ws/docker/cyclonedds.xml"
+  PYTHONUNBUFFERED: "1"
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Nano-A 自瞄板服务 (192.168.10.1)
+  # ----------------------------------------------------------------------------
+  nano-a-vision:
+    profiles: ["vision"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.jetson.vision
+    image: robovigor/sentry-2027-vision:jp621
+    container_name: rv_nano_a_vision
+    runtime: nvidia
+    network_mode: host
+    privileged: true
+    restart: unless-stopped
+    environment:
+      <<: *common-ros-env
+    volumes:
+      - ../src:/ws/src
+      - ../models:/ws/models
+      - ../data:/ws/data
+      - ../docker:/ws/docker:ro
+      - ../scripts:/ws/scripts:ro
+      - /dev:/dev
+
+  # ----------------------------------------------------------------------------
+  # 2. Nano-B 导航与决策板服务 (192.168.10.2)
+  # ----------------------------------------------------------------------------
+  nano-b-nav:
+    profiles: ["nav"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.jetson.nav
+    image: robovigor/sentry-2027-nav:jp621
+    container_name: rv_nano_b_nav
+    runtime: nvidia
+    network_mode: host
+    privileged: true
+    restart: unless-stopped
+    environment:
+      <<: *common-ros-env
+    volumes:
+      - ../src:/ws/src
+      - ../data:/ws/data
+      - ../docker:/ws/docker:ro
+      - ../scripts:/ws/scripts:ro
+      - /dev:/dev
+
+  # ----------------------------------------------------------------------------
+  # 3. 赛中黑匣子录包守护服务 (挂载于 Nano-B，自动循环录包与水位清理)
+  # ----------------------------------------------------------------------------
+  flight-recorder:
+    profiles: ["nav"]
+    image: robovigor/sentry-2027-nav:jp621
+    container_name: rv_flight_recorder
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - nano-b-nav
+    environment:
+      <<: *common-ros-env
+    volumes:
+      - ../data:/ws/data
+      - ../docker:/ws/docker:ro
+      - ../scripts:/ws/scripts:ro
+    command: ["/bin/bash", "/ws/scripts/flight_recorder.sh"]
+
+  # ----------------------------------------------------------------------------
+  # 4. 队员 PC (x86_64) 本地 Gazebo 仿真与算法自测容器
+  # ----------------------------------------------------------------------------
+  dev-sim:
+    profiles: ["dev-sim"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.dev
+    image: robovigor/sentry-2027-dev:humble
+    container_name: rv_dev_sim
+    network_mode: host
+    ipc: host
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      QT_X11_NO_MITSHM: "1"
+      ROS_DOMAIN_ID: "1"
+      RMW_IMPLEMENTATION: "rmw_cyclonedds_cpp"
+    volumes:
+      - ..:/ws
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    stdin_open: true
+    tty: true

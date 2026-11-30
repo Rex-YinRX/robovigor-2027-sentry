@@ -1,0 +1,45 @@
+name: PR Hygiene & Protected Path Check
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  guard:
+    name: Block Forbidden Artifacts & Syntax Errors
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "[1] Block forbidden build/engine/weight/bag files"
+        run: |
+          FORBIDDEN=$(git ls-files | grep -E '(\.engine$|\.plan$|\.pt$|\.pth$|\.bag$|\.db3$|\.mcap$|\.log$|^build/|^install/|^log/|__pycache__/)' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::严禁提交编译产物、TensorRT引擎或录包文件！请移除："
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+
+      - name: "[2] Python syntax check"
+        run: |
+          python3 - <<'EOF'
+          import py_compile, sys
+          from pathlib import Path
+          bad = []
+          for p in sorted(Path('.').rglob('*.py')):
+              if any(x in p.parts for x in ('.git', 'build', 'install', 'log')):
+                  continue
+              try:
+                  py_compile.compile(str(p), doraise=True)
+              except Exception as e:
+                  bad.append(f"{p}: {e}")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          EOF

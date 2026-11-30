@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  双雷达 Gazebo 射线传感器扩展：话题名与实车 Nano-B (sentry_sensors) 100% 一致：
+    - Mid-360S   -> /mid360s/points             (360° x [-7°, +52°], frame mid360s_link)
+    - Odin1 Lite -> /manifold/device0/cloud/raw (120° x 90°, frame odin1_lite_link)
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="navigation_lidar" params="name topic columns rows h_min h_max v_min v_max near far noise:=0 show:=false">
+    <gazebo reference="${name}_link">
+      <sensor type="gpu_ray" name="${name}">
+        <pose>0 0 0 0 0 0</pose>
+        <update_rate>10</update_rate>
+        <visualize>${'true' if show else 'false'}</visualize>
+        <ray>
+          <scan>
+            <horizontal>
+              <samples>${columns}</samples>
+              <resolution>1</resolution>
+              <min_angle>${radians(h_min)}</min_angle>
+              <max_angle>${radians(h_max)}</max_angle>
+            </horizontal>
+            <vertical>
+              <samples>${rows}</samples>
+              <resolution>1</resolution>
+              <min_angle>${radians(v_min)}</min_angle>
+              <max_angle>${radians(v_max)}</max_angle>
+            </vertical>
+          </scan>
+          <range>
+            <min>${near}</min>
+            <max>${far}</max>
+            <resolution>0.01</resolution>
+          </range>
+          <xacro:if value="${noise > 0}">
+            <noise>
+              <type>gaussian</type>
+              <mean>0.0</mean>
+              <stddev>${noise}</stddev>
+            </noise>
+          </xacro:if>
+        </ray>
+        <plugin name="${name}_ros" filename="libgazebo_ros_ray_sensor.so">
+          <ros><remapping>~/out:=${topic}</remapping></ros>
+          <output_type>sensor_msgs/PointCloud2</output_type>
+          <frame_name>${name}_link</frame_name>
+        </plugin>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:navigation_lidar name="odin1_lite" topic="/manifold/device0/cloud/raw" columns="240" rows="180"
+                          h_min="-60" h_max="60" v_min="-45" v_max="45"
+                          near="0.15" far="25.0" noise="0.03" show="false"/>
+
+  <xacro:property name="mid_columns" value="500"/>
+  <xacro:navigation_lidar name="mid360s" topic="/mid360s/points" columns="${mid_columns}" rows="40"
+                          h_min="-180" h_max="${180 - 360.0 / mid_columns}" v_min="-7" v_max="52"
+                          near="0.10" far="40.0" show="false"/>
+</robot>

@@ -1,0 +1,6 @@
+# sentry_sim.launch.py 与 sentry_spawn_robot.launch.py 读取此配置 (SI 单位)
+spawn:
+  x: 1.25
+  y: 6.75
+  z: 0.118
+entity: robovigor_sentry

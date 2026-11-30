@@ -1,0 +1,54 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  Gazebo Classic 哨兵物理仿真模型：引用 sentry_description 统一模型，叠加全向轮接触参数、
+  双雷达仿真传感器 (lidar.xacro) 与 C++ 全向底盘 / 大 Yaw 稳定插件。
+-->
+<robot name="robovigor_sentry" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="$(find sentry_description)/urdf/sentry.urdf.xacro"/>
+  <xacro:include filename="$(find sentry_sim)/urdf/gazebo/lidar.xacro"/>
+
+  <xacro:macro name="gazebo_grey" params="link">
+    <gazebo reference="${link}">
+      <material>Gazebo/Grey</material>
+    </gazebo>
+  </xacro:macro>
+
+  <!-- fdir1 沿圆柱局部 Z（轮轴）：沿轮轴低摩擦近似全向轮被动滚子自由度，圆周方向保留牵引 -->
+  <xacro:macro name="tire_surface" params="n">
+    <gazebo reference="wheel_${n}_link">
+      <material>Gazebo/Black</material>
+      <mu1>0.001</mu1><mu2>0.9</mu2><fdir1>0 0 1</fdir1>
+      <kp>100000</kp><kd>100</kd><minDepth>0.00005</minDepth>
+      <maxVel>0.1</maxVel><maxContacts>8</maxContacts>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:gazebo_grey link="chassis_link"/>
+  <xacro:gazebo_grey link="gimbal_yaw_link"/>
+  <xacro:tire_surface n="1"/>
+  <xacro:tire_surface n="2"/>
+  <xacro:tire_surface n="3"/>
+  <xacro:tire_surface n="4"/>
+
+  <gazebo>
+    <plugin name="sentry_gimbal_stabilizer" filename="libsentry_gimbal_stabilizer.so">
+      <ros>
+        <namespace>/</namespace>
+      </ros>
+    </plugin>
+    <plugin name="sentry_omni_drive" filename="libsentry_omni_drive.so">
+      <ros>
+        <namespace>/</namespace>
+      </ros>
+      <xacro:macro name="drive_wheel" params="n">
+        <wheel joint="wheel_${n}_joint">
+          <radius>${wheel_radius}</radius>
+        </wheel>
+      </xacro:macro>
+      <xacro:drive_wheel n="1"/>
+      <xacro:drive_wheel n="2"/>
+      <xacro:drive_wheel n="3"/>
+      <xacro:drive_wheel n="4"/>
+    </plugin>
+  </gazebo>
+</robot>

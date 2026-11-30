@@ -1,0 +1,19 @@
+# ==============================================================================
+# third_party/third_party.repos
+# 用途：锁定 Nano-B（导航决策板）外部开源 C++ 雷达驱动与 SLAM 仓库版本
+# 使用方法（由队长在构建 Dockerfile.jetson.nav 时统一拉取编译，队员无需手动拉取）：
+#   vcs import third_party/src < third_party/third_party.repos
+# ==============================================================================
+repositories:
+  livox_ros_driver2:
+    type: git
+    url: https://github.com/Livox-SDK/livox_ros_driver2.git
+    version: master
+  Point-LIO:
+    type: git
+    url: https://github.com/hku-mars/Point-LIO.git
+    version: ros2
+  small_gicp_relocalization:
+    type: git
+    url: https://github.com/LihanChen2004/small_gicp_relocalization.git
+    version: main

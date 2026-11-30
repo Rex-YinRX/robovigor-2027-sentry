@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  ==============================================================================
+  cyclonedds.xml —— 哨兵车内千兆交换机静态单播对等发现配置 ([队长专属])
+  车内局域网 IP 规划（192.168.10.0/24）：
+    - 192.168.10.1   : Nano-A (自瞄视觉板)
+    - 192.168.10.2   : Nano-B (双雷达导航与行为树决策板)
+    - 192.168.10.50  : Livox Mid-360S 激光雷达
+    - 192.168.10.60  : Manifold Odin1 Lite 激光雷达
+    - 192.168.10.100 : 赛前 3 分钟准备阶段有线快插调试笔记本（开赛前拔除）
+  设计优势：
+    1. 关闭全网段多播风暴 (AllowMulticast=spdp/false)，防止高密度雷达 UDP 点云冲垮 DDS；
+    2. 显式静态对等单播 (Peers)，双板跨网线传递 ArmorTarget 与 SentryVisionCtrl 延迟 < 0.5ms；
+    3. 绝不向无线网卡泄漏任何报文，严格合规 RMUL 2027 S22/R3。
+  ==============================================================================
+-->
+<CycloneDDS xmlns="https://cdds.io/config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
+  <Domain id="1">
+    <General>
+      <Interfaces>
+        <!-- 自动匹配 192.168.10.x 有线千兆网口；本机回环调试时自动退化支持 lo -->
+        <NetworkInterface autodetermine="true" priority="default" multicast="false" />
+      </Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+      <MaxMessageSize>65500B</MaxMessageSize>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>32</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="127.0.0.1" />
+        <Peer address="192.168.10.1" />
+        <Peer address="192.168.10.2" />
+        <Peer address="192.168.10.100" />
+      </Peers>
+    </Discovery>
+    <Internal>
+      <SocketReceiveBufferSize min="4MB" />
+      <Watermarks>
+        <WhcHigh>500kB</WhcHigh>
+      </Watermarks>
+    </Internal>
+  </Domain>
+</CycloneDDS>

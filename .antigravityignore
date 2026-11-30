@@ -1,0 +1,102 @@
+# ==============================================================================
+# .antigravityignore —— Antigravity 上下文与索引忽略规则
+# 目的：屏蔽大体积二进制/网格/地图/缓存/第三方源码，减少 Agent 检索与读取 Token 消耗
+# ==============================================================================
+
+# 1. ROS 2 / colcon / CMake 编译与运行产物
+build/
+install/
+log/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+compile_commands.json
+ament_cmake_core/
+
+# 2. Python / 测试缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# 3. 3D 网格、贴图、CAD 原件（.dae/.stl 体积巨大，极易消耗海量 Token）
+#    注：仅在专门修改模型/仿真场地时手动指定读取
+src/sentry_description/meshes/
+src/sentry_sim/worlds/models/**/meshes/
+src/sentry_sim/worlds/models/**/materials/textures/
+assets/robot_cad/step/
+assets/field_cad/*.STEP
+assets/field_cad/*.step
+assets/field_cad/*.STL
+assets/field_cad/*.stl
+*.dae
+*.stl
+*.STL
+*.obj
+*.STEP
+*.step
+*.STP
+*.stp
+*.SLDASM
+*.SLDPRT
+
+# 4. 栅格地图图像、点云地图与定位二进制文件（保留同名 .yaml 元数据供阅读）
+src/sentry_navigation/maps/**/*.pgm
+src/sentry_navigation/maps/**/*.pcd
+src/sentry_localization/**/*.bin
+*.pgm
+*.pcd
+
+# 5. 模型权重与 TensorRT 引擎（保留 models/README.md 与 *.yaml 类别配置）
+models/**/*.onnx
+*.onnx
+*.engine
+*.plan
+*.trt
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# 6. 录包、测试视频、图片与运行日志
+data/videos/
+data/rosbags/
+data/logs/
+*.bag
+*.db3
+*.mcap
+*.log
+*.mp4
+*.avi
+*.mkv
+*.png
+*.jpg
+*.jpeg
+
+# 7. 第三方/低频辅助文件（减少全局搜索噪音）
+tools/cad_import/vendor/
+src/**/rviz/*.rviz
+**/LICENSE
+**/COLCON_IGNORE
+**/.gitkeep
+
+# 8. 历史前期调研文档（33KB，仅在明确查阅历史需求时手动读取）
+docs/team_questionnaire.md
+
+# 9. 编辑器与系统临时文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bak
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,23 @@
+# ==============================================================================
+# serial_params.yaml —— Nano-A 云台串口与 Nano-B 底盘串口统一参数配置
+# 固定设备路径由宿主机 udev 规则 scripts/host/99-robovigor.rules 生成
+# ==============================================================================
+
+gimbal_bridge_node:
+  ros__parameters:
+    serial_port: "/dev/rv_gimbal"
+    baud_rate: 921600
+    reconnect_interval_sec: 0.5
+    cmd_timeout_sec: 0.045          # 超过 45ms 未收到新自瞄指令自动补发停火安全包 (fire=0)
+    rx_poll_hz: 1000.0              # 高频读取云台 200~500Hz IMU 与实时弹速
+    legacy_9byte_tx: false          # true 时兼容 2026 旧电控 9 字节 <ffB (deg) 报文
+
+chassis_bridge_node:
+  ros__parameters:
+    serial_port: "/dev/rv_chassis"
+    baud_rate: 921600
+    reconnect_interval_sec: 0.5
+    cmd_timeout_sec: 0.200          # 超过 200ms 未收到 /cmd_vel 自动下发零速急停包
+    rx_poll_hz: 500.0               # 读取底盘里程计、大 Yaw 实时编码器与 2027 裁判状态
+    publish_odom_tf: false          # 真机默认由 Point-LIO 发布 odom->base_footprint，此处只发 /chassis/odom 与 /joint_states
+    follow_gimbal_default: true

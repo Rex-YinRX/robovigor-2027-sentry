@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!--
+  sentry_description 总入口 xacro
+  运行平台：Nano-B (真机 robot_state_publisher) / PC Sim (Gazebo 通过 sentry_sim 包含本文件)
+  TF 树：base_footprint -> base_link -> chassis_link -> gimbal_yaw_link
+           -> [small_yaw_link -> front_camera_link -> front_camera_optical_frame,
+               mid360s_link, odin1_lite_mount_link -> odin1_lite_link]
+  坐标约定：ROS FLU (X 前, Y 左, Z 上)，单位 m / rad。
+-->
+<robot name="robovigor_sentry" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="chassis.xacro"/>
+  <xacro:include filename="gimbal.xacro"/>
+  <xacro:include filename="sensors.xacro"/>
+</robot>

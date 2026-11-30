@@ -1,0 +1,57 @@
+# ==============================================================================
+# point_lio_mid360.yaml —— 基于 Livox Mid-360S 的 Point-LIO 参数（Nano-B）
+# 要点：仅喂 Mid-360S（360° 视野 + 200Hz 内置 IMU），哨兵在中央控制区高速小陀螺时四周墙面特征始终可见。
+# 使用前提：livox_ros_driver2 xfer_format=1 (CustomMsg)，见 sentry_sensors dual_lidar.launch.py。
+# 参数命名对应 hku-mars/Point-LIO ROS2 分支，具体字段以 third_party 锁定版本为准。
+# ==============================================================================
+point_lio:
+  ros__parameters:
+    use_imu_as_input: false          # false = IMU 作为输出模型 (Point-LIO 默认高机动鲁棒)
+    prop_at_freq_of_imu: true
+    check_satu: true
+    init_map_size: 10
+    point_filter_num: 3
+    space_down_sample: true
+    filter_size_surf: 0.3
+    filter_size_map: 0.2
+    cube_side_length: 1000.0
+    runtime_pos_log_enable: false
+    common:
+      lid_topic: "/livox/lidar"
+      imu_topic: "/livox/imu"
+      con_frame: false
+      con_frame_num: 1
+      cut_frame: false
+      cut_frame_time_interval: 0.1
+      time_diff_lidar_to_imu: 0.0
+    preprocess:
+      lidar_type: 1                  # 1 = Livox 系列
+      scan_line: 4
+      timestamp_unit: 3              # ns
+      blind: 0.3                     # 车身盲区半径，对应 CropBox 0.30m
+    mapping:
+      imu_en: true
+      extrinsic_est_en: false
+      imu_time_inte: 0.005
+      lidar_meas_cov: 0.01
+      acc_cov_output: 500.0
+      gyr_cov_output: 1000.0
+      b_acc_cov: 0.0001
+      b_gyr_cov: 0.0001
+      imu_meas_acc_cov: 0.1
+      imu_meas_omega_cov: 0.1
+      gravity_align: true
+      gravity: [0.0, 0.0, -9.810]
+      gravity_init: [0.0, 0.0, -9.810]
+      extrinsic_T: [0.0, 0.0, 0.0]   # Mid-360S 内置 IMU 与雷达外参
+      extrinsic_R: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    odometry:
+      publish_odometry_without_downsample: true
+    publish:
+      path_en: false
+      scan_publish_en: true
+      scan_bodyframe_pub_en: false
+      tf_send_en: true               # 发布 odom -> body；由 launch 中静态 TF 衔接到 base_footprint
+    pcd_save:
+      pcd_save_en: false
+      interval: -1

@@ -1,0 +1,23 @@
+# ==============================================================================
+# perception_filter.yaml —— 双雷达融合与车身自滤除参数（Nano-B，base_footprint 系，单位 m）
+# ==============================================================================
+cloud_fusion_node:
+  ros__parameters:
+    target_frame: base_footprint
+    mid360_topic: /mid360s/points
+    odin_topic: /manifold/device0/cloud/raw
+    output_topic: /perception/obstacle_cloud
+    enable_odin: true
+    publish_hz: 15.0
+    max_cloud_age_sec: 0.30
+    voxel_size: 0.04
+    range_min: 0.15
+    range_max: 12.0
+    # 车身 CropBox：剔除本车 0.30m 半宽内的机身/枪管/轮组，防止把自己当障碍物原地抱死
+    body_half_x: 0.30
+    body_half_y: 0.30
+    body_z_min: -0.05
+    body_z_max: 0.80
+    # 平地障碍高度带 0.08m ~ 0.65m（滤掉地面与过高结构）
+    obstacle_z_min: 0.08
+    obstacle_z_max: 0.65

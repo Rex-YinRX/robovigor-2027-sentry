@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sentry_sensors</name>
+  <version>0.2.0</version>
+  <description>Livox Mid-360S + Manifold Odin1 Lite 双雷达驱动启动包</description>
+  <maintainer email="captain@robovigor.org">RoboVigor Algorithm Team</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>python3-setuptools</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>sentry_perception</exec_depend>
+  <!-- livox_ros_driver2 / odin_ros_driver_rev1 由 third_party 源码或厂商包提供，非 rosdep 键 -->
+  <export><build_type>ament_python</build_type></export>
+</package>

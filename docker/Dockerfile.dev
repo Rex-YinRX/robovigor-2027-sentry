@@ -1,0 +1,45 @@
+# ==============================================================================
+# Dockerfile.dev —— 队员个人电脑 (x86_64) 全栈联合仿真与离线自测开发镜像
+# 用途：12月中旬实车与点阵装甲板到货前，视觉/导航/决策/电控队员在 PC 一键启动：
+#   - Gazebo Classic 2027 RMUL 3V3 赛场 + 全向轮/双雷达物理仿真 (sentry_sim)
+#   - Nav2 (Theta* + MPPI Omni) + Keepout 禁行区 + 行为树 + 虚拟裁判台
+#   - rm_aim_sim 自瞄桥接与 socat 虚拟串口对发
+# ==============================================================================
+FROM osrf/ros:humble-desktop-full
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    ROS_DISTRO=humble \
+    RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git socat setserial vim tmux \
+    python3-pip python3-numpy python3-scipy python3-opencv python3-yaml python3-tk \
+    ros-humble-rmw-cyclonedds-cpp \
+    ros-humble-gazebo-ros-pkgs \
+    ros-humble-joint-state-publisher-gui \
+    ros-humble-xacro \
+    ros-humble-pointcloud-to-laserscan \
+    ros-humble-navigation2 \
+    ros-humble-nav2-bringup \
+    ros-humble-nav2-theta-star-planner \
+    ros-humble-nav2-mppi-controller \
+    ros-humble-twist-mux \
+    ros-humble-py-trees \
+    ros-humble-py-trees-ros \
+    ros-humble-py-trees-ros-viewer \
+    python3-colcon-common-extensions \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip install --no-cache-dir \
+    pyserial>=3.5 \
+    flask>=2.2 \
+    onnxruntime>=1.16.0
+
+WORKDIR /ws
+
+RUN echo "source /opt/ros/humble/setup.bash" >> /root/.bashrc && \
+    echo "[ -f /ws/install/setup.bash ] && source /ws/install/setup.bash" >> /root/.bashrc
+
+CMD ["/bin/bash"]

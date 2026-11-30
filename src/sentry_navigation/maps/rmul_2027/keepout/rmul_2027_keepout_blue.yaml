@@ -1,0 +1,7 @@
+image: rmul_2027_keepout_blue.pgm
+mode: scale
+resolution: 0.0200
+origin: [-0.600, -0.600, 0.0]
+negate: 0
+occupied_thresh: 1.0
+free_thresh: 0.0

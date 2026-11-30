@@ -1,0 +1,25 @@
+# ==============================================================================
+# dual_lidar.yaml —— 双雷达统一话题与坐标系命名约定（Nano-B）
+# 车内网段：Nano-B 192.168.10.2 | Mid-360S 192.168.10.50 | Odin1 Lite 192.168.10.60
+# 两颗雷达均安装在大 Yaw (gimbal_yaw_link) 上，随大 Yaw 旋转。
+# ==============================================================================
+mid360s:
+  enabled: true
+  lidar_ip: "192.168.10.50"
+  host_ip: "192.168.10.2"
+  frame_id: "mid360s_link"
+  xfer_format: 0            # 0 = PointCloud2 (livox_ros_driver2 PointXYZRTL)；Point-LIO 需要 1 = CustomMsg，见 sentry_localization
+  publish_freq_hz: 10.0
+  cloud_topic: "/mid360s/points"
+  imu_topic: "/livox/imu"     # 200Hz 内置 IMU，供 Point-LIO 去畸变
+
+odin1_lite:
+  enabled: true
+  lidar_ip: "192.168.10.60"
+  frame_id: "odin1_lite_link"
+  topic_prefix: "manifold"
+  device_index: 0
+  cloud_topic: "/manifold/device0/cloud/raw"
+  fov_deg: [120.0, 90.0]      # 水平 × 垂直
+  range_m: [0.15, 25.0]
+  tf_publish_rate: 50

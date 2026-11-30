@@ -1,0 +1,32 @@
+# ==============================================================================
+# robovigor-sentry.service —— 比赛上电全自动禁用无线并拉起哨兵容器服务 ([队长专属])
+# 安装方法：
+#   sudo cp scripts/host/robovigor-sentry.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable robovigor-sentry.service
+# 前置依赖：请先运行 setup_dual_nano_net.sh 生成 /etc/robovigor/sentry_env.conf
+# ==============================================================================
+[Unit]
+Description=RoboVigor 2027 RMUL Sentry Autonomous Runtime Service
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/robovigor/sentry_env.conf
+WorkingDirectory=/home/zsssz/robovigor-2027-sentry
+
+# 开机二次强制阻断所有无线电并发起锁频
+ExecStartPre=-/usr/sbin/rfkill block all
+ExecStartPre=-/usr/bin/jetson_clocks
+
+# 根据本板角色 (COMPOSE_PROFILE=vision 或 nav) 自动拉起对应容器栈
+ExecStart=/usr/bin/docker compose -f /home/zsssz/robovigor-2027-sentry/docker/docker-compose.yml --profile ${COMPOSE_PROFILE} up
+ExecStop=/usr/bin/docker compose -f /home/zsssz/robovigor-2027-sentry/docker/docker-compose.yml --profile ${COMPOSE_PROFILE} down
+
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

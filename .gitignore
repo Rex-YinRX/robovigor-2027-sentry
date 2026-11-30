@@ -1,0 +1,74 @@
+# ==============================================================================
+# robovigor-2027-sentry 根目录 Git 忽略规则（[队长专属] 严禁队员随意删改）
+# ==============================================================================
+
+# 1. ROS 2 / colcon / CMake 编译与运行产物（严禁入库！）
+build/
+install/
+log/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+compile_commands.json
+ament_cmake_core/
+
+# 2. Python 字节码与测试缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# 3. 硬件/平台强绑定推理引擎与庞大训练权重（严禁入库！仅允许精简 .onnx）
+*.engine
+*.plan
+*.trt
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# 4. 录包、测试视频与运行日志（严禁撑爆 Git 仓库！）
+*.bag
+*.db3
+*.mcap
+*.log
+data/videos/*
+!data/videos/.gitkeep
+data/rosbags/*
+!data/rosbags/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+
+# 5. 机械原始大型 CAD 装配体（仅本地或网盘备份，避免拖慢 git clone）
+assets/robot_cad/step/*.STEP
+assets/robot_cad/step/*.step
+assets/robot_cad/step/*.STP
+assets/robot_cad/step/*.stp
+assets/robot_cad/step/*.SLDASM
+assets/robot_cad/step/*.SLDPRT
+assets/field_cad/*.STEP
+assets/field_cad/*.step
+assets/field_cad/*.STL
+assets/field_cad/*.stl
+
+# 6. 实车大型全局点云地图（超过 20MB 走战队 NAS/脚本同步）
+src/sentry_navigation/maps/**/pointcloud/*.pcd
+src/sentry_localization/**/*.bin
+
+# 7. 编辑器与系统临时文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bak
+*~
+.DS_Store
+Thumbs.db

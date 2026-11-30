@@ -1,0 +1,65 @@
+# ==============================================================================
+# 2027 赛季哨兵机械设计 / 实测原始外参记录表 (assets/robot_cad/extrinsics_sheet.yaml)
+# 用途：机械组交付 CAD 或实车游标卡尺复测后先更新本表，再同步至：
+#   1) src/sentry_description/config/frames.yaml (导航与整车 TF 树)
+#   2) src/rv_autoaim/config/sentry_autoaim.yaml (相机到枪口弹道补偿)
+# 坐标系唯一标准：ROS 右手系 FLU (X 向前, Y 向左, Z 向上)，单位 m / rad
+# ==============================================================================
+
+robot_envelope_rmul2027:
+  # 《RM 2027 机器人制作规范手册》表 2-8 硬红线：收纳 <= 600mm, 伸展 <= 800mm, 总重 <= 28kg
+  stowed_limit_m: [0.600, 0.600, 0.600]
+  extended_limit_m: [0.800, 0.800, 0.800]
+  weight_limit_kg: 28.0
+  actual_chassis_box_m: [0.540, 0.540, 0.420]
+  max_spin_circumradius_m: 0.315          # Nav2 膨胀层 robot_radius 设为 0.32m
+  rfid_module_ground_clearance_m: 0.068   # 规范要求有效探测 100mm(±5%)，严控 50~85mm 内
+
+omni_chassis_geometry:
+  layout: "X-45deg-quad-omni"
+  wheel_center_xy_m: 0.16731710
+  wheel_center_z_m: -0.03618833
+  wheel_radius_m: 0.07610000
+  base_footprint_to_base_link_z_m: 0.11228833
+
+gimbal_joints:
+  chassis_to_big_yaw_xyz_m: [0.0, 0.0, 0.051]
+  big_yaw_continuous_360: true            # 过滑环 360° 无限旋转
+  big_yaw_to_small_yaw_xyz_m: [0.0, 0.0, 0.145]
+  small_yaw_limit_rad: [-0.7854, 0.7854]  # ±45° 机械限位
+  small_yaw_to_pitch_xyz_m: [0.035, 0.0, 0.065]
+  pitch_limit_rad: [-0.4363, 0.5236]      # 低头 -25° ~ 抬头 +30°（覆盖 200mm 高地仰俯射）
+
+lidar_extrinsics_on_big_yaw:
+  # 两颗雷达均固连于 gimbal_yaw_link（随大 Yaw 旋转），实车点云融合依赖大 Yaw 实时编码器
+  mid360s_link:
+    parent: "gimbal_yaw_link"
+    laser_safety_class: "Class 1 Laser Product (S26/S28 Compliant)"
+    xyz_m: [-0.1569718, 0.1035010, 0.2218618]
+    rpy_rad: [-0.83775804, 0.0, 1.5829433]
+  odin1_lite_mount_link:
+    parent: "gimbal_yaw_link"
+    laser_safety_class: "Class 1 Laser Product (S26/S28 Compliant)"
+    xyz_m: [0.1184985, 0.0008394, 0.1489000]
+    rpy_rad: [0.0, 0.0, 0.012147]
+  odin1_lite_link:
+    parent: "odin1_lite_mount_link"
+    xyz_m: [0.041, 0.015, 0.0]
+    rpy_rad: [0.0, 0.0, 0.0]
+
+vision_camera_and_muzzle:
+  # S138/S144 防磁检录红线：相机机身距 17mm 测速模块 Logo 球心必须 > 50mm！
+  speed_monitor_clearance_mm: 68.0
+  front_camera_link:
+    parent: "gimbal_pitch_link"
+    xyz_m: [0.095, 0.000, -0.055]         # 相机光学中心位于枪管正下方 55mm、前方 95mm
+    rpy_rad: [0.0, 0.0, 0.0]
+  muzzle_link:
+    parent: "gimbal_pitch_link"
+    xyz_m: [0.180, 0.000, 0.000]
+    rpy_rad: [0.0, 0.0, 0.0]
+  # 相机光学系 (X右 Y下 Z前) 下，相机原点指向枪管枢轴/出膛口偏移
+  cam_to_muzzle_optical_m:
+    dx_right_m: 0.000
+    dy_down_m: -0.055                     # 枪管在相机上方 55mm
+    dz_forward_m: 0.085

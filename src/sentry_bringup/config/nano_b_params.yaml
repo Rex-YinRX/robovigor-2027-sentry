@@ -1,0 +1,11 @@
+# ==============================================================================
+# nano_b_params.yaml —— Nano-B (双雷达导航与行为树决策板 192.168.10.2) 赛场启动参数
+# ==============================================================================
+nano_b_profile:
+  host_ip: "192.168.10.2"
+  ros_domain_id: 1
+  robot_color: "red"
+  chassis_serial_port: "/dev/rv_chassis"
+  enable_mid360: true
+  enable_odin: true
+  use_point_lio: true

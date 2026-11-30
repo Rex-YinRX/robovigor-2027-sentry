@@ -1,0 +1,54 @@
+# ==============================================================================
+# 2027 RMUL 3V3 装甲板检测模型类别映射表 (models/armor_detector/labels_2027.yaml)
+# 规则要点：
+#   1. 2027 RMUL 3V3 场上仅有三类作战单位：1号重装(Heavy)、3号步兵(Infantry)、7号哨兵(Sentry)
+#   2. 全场所有机器人统一只安装 4 块“点阵屏幕小装甲模块”（无大装甲板、无前哨站、无基地）
+#   3. 灭灯（战亡断电）装甲板严禁输出为有效目标，防止浪费固定 750 发弹药定额
+# ==============================================================================
+
+schema_version: "2027.1"
+
+# 新版 YOLOv8-Pose / YOLOv11-Pose 四关键点模型（12月中旬点阵屏实测采集后正式定版）
+pose_4kpt_2027:
+  input_size: [416, 416]
+  keypoint_order: ["top_left", "top_right", "bottom_right", "bottom_left"]
+  armor_geometry_m:
+    width: 0.135     # 左右灯条中心距 135 mm
+    height: 0.055    # 灯条上下端点距 55 mm
+  classes:
+    0: {color: "blue", robot_id: 1, name: "B1_heavy"}
+    1: {color: "blue", robot_id: 3, name: "B3_infantry"}
+    2: {color: "blue", robot_id: 7, name: "B7_sentry"}
+    3: {color: "red",  robot_id: 1, name: "R1_heavy"}
+    4: {color: "red",  robot_id: 3, name: "R3_infantry"}
+    5: {color: "red",  robot_id: 7, name: "R7_sentry"}
+  # 击打优先级权重（数值越高越优先：残血/脆皮步兵 > 哨兵 > 高血重装）
+  target_priority:
+    3: 100  # 3号步兵
+    7: 85   # 7号哨兵
+    1: 70   # 1号重装（注意开局未装42mm且在补给区内无敌）
+
+# 兼容过渡期 2026 旧版 18 类矩形框模型 (best_256n_legacy2026.onnx)
+legacy_bbox_2026:
+  input_size: [256, 256]
+  blue_class_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8]      # 己方为红方(red)时击打蓝方(0..8)
+  red_class_ids:  [9, 10, 11, 12, 13, 14, 15, 16, 17] # 己方为蓝方(blue)时击打红方(9..17)
+  id_to_robot_number:
+    0: 7  # B_guard/sentry
+    1: 1  # B1
+    2: 2
+    3: 3  # B3
+    4: 4
+    5: 5
+    6: 7
+    7: 7
+    8: 7
+    9: 7  # R_guard/sentry
+    10: 1 # R1
+    11: 2
+    12: 3 # R3
+    13: 4
+    14: 5
+    15: 7
+    16: 7
+    17: 7

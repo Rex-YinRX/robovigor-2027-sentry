@@ -1,0 +1,34 @@
+# ==============================================================================
+# sentry_camera.yaml —— 大恒工业相机采集与内参配置
+# ==============================================================================
+camera_node:
+  ros__parameters:
+    source_type: "galaxy"              # "galaxy" 实车相机 | "video" 本地视频回放
+    video_path: "data/videos/test_armor.mp4"
+    loop_video: true
+
+    serial_number: ""
+    width: 1280
+    height: 1024
+    fps: 200.0
+    exposure_us: 2500.0                # 2027 点阵屏主动发光，严禁照搬旧版 10000us 高曝光
+    gain_db: 10.0
+    wb_red: 1.52
+    wb_green: 1.00
+    wb_blue: 1.38
+    rotate_180: false
+
+    frame_id: "front_camera_optical_frame"
+    camera_matrix:
+      rows: 3
+      cols: 3
+      data: [
+        1666.67,    0.00,  640.00,
+           0.00, 1666.67,  512.00,
+           0.00,    0.00,    1.00
+      ]
+    distortion_model: "plumb_bob"
+    distortion_coefficients:
+      rows: 1
+      cols: 5
+      data: [-0.0852, 0.1140, 0.0002, -0.0003, 0.0000]

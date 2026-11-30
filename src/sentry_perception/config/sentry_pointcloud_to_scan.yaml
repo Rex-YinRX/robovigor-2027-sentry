@@ -1,0 +1,17 @@
+# 融合点云 -> 2D /scan 切片；迁移自 sentry_pointcloud_to_scan.yaml 并升级为 360°。
+# 旧配置 ±60° 在大 Yaw 旋转时会把点云裁空；现在输入已是 base_footprint 水平系的融合点云，
+# 且双雷达覆盖 360°，所以角度域放开为 ±180°。
+pointcloud_to_laserscan:
+  ros__parameters:
+    target_frame: base_footprint
+    transform_tolerance: 0.05
+    min_height: 0.08              # 平地障碍高度带，已在融合节点切片，此处再保险
+    max_height: 0.65
+    angle_min: -3.14159265
+    angle_max: 3.14159265
+    angle_increment: 0.0087266463 # 0.5°
+    scan_time: 0.1
+    range_min: 0.15
+    range_max: 12.0
+    use_inf: true
+    inf_epsilon: 1.0

@@ -1,0 +1,10 @@
+# ==============================================================================
+# nano_a_params.yaml —— Nano-A (自瞄视觉板 192.168.10.1) 赛场启动覆盖参数
+# 说明：与 Nano-B 导航包完全零依赖，迁移单板步兵/重装时仅需替换 robot_type 与外参
+# ==============================================================================
+nano_a_profile:
+  host_ip: "192.168.10.1"
+  ros_domain_id: 1
+  camera_source: "galaxy"
+  gimbal_serial_port: "/dev/rv_gimbal"
+  enable_web_monitor: false   # 赛前 3 分钟准备阶段可临时传 enable_web:=true

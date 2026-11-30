@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  双雷达 + 自瞄相机安装外参。
+  - Mid-360S (mid360s_link) 与 Odin1 Lite (odin1_lite_link) 固连在大 Yaw (gimbal_yaw_link) 上；
+  - 外参统一从 config/frames.yaml 读取（机械 CAD 定稿后只改 YAML）；
+  - front_camera_link 挂在小 Yaw 下（静态近似；Pitch 由 IMU 在 rv_autoaim 中处理），
+    front_camera_optical_frame 为 OpenCV 光学系 (X右 Y下 Z前)。
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:property name="mounts" value="${xacro.load_yaml('$(find sentry_description)/config/frames.yaml')['frames']}"/>
+
+  <xacro:macro name="lidar_mount" params="name parent:=gimbal_yaw_link">
+    <joint name="${name}_fixed" type="fixed">
+      <parent link="${parent}"/><child link="${name}"/>
+      <origin xyz="${mounts[name]['xyz']}" rpy="${mounts[name]['rpy']}"/>
+    </joint>
+  </xacro:macro>
+  <material name="lidar_housing"><color rgba="0.16 0.18 0.20 1"/></material>
+
+  <link name="odin1_lite_mount_link">
+    <visual>
+      <geometry><mesh filename="package://sentry_description/meshes/navigation/sentry_odin1_lite.dae"/></geometry>
+      <material name="lidar_housing"/>
+    </visual>
+  </link>
+  <xacro:lidar_mount name="odin1_lite_mount_link"/>
+
+  <link name="odin1_lite_link"/>
+  <xacro:lidar_mount name="odin1_lite_link" parent="odin1_lite_mount_link"/>
+
+  <link name="mid360s_link">
+    <visual>
+      <origin xyz="0 0 0.0042"/>
+      <geometry><mesh filename="package://sentry_description/meshes/navigation/sentry_mid360s.dae"/></geometry>
+      <material name="lidar_housing"/>
+    </visual>
+  </link>
+  <xacro:lidar_mount name="mid360s_link"/>
+
+  <!-- 自瞄大恒相机：参见 assets/robot_cad/extrinsics_sheet.yaml -->
+  <link name="front_camera_link"/>
+  <joint name="front_camera_fixed" type="fixed">
+    <parent link="small_yaw_link"/><child link="front_camera_link"/>
+    <origin xyz="${mounts['front_camera_link']['xyz']}" rpy="${mounts['front_camera_link']['rpy']}"/>
+  </joint>
+  <link name="front_camera_optical_frame"/>
+  <joint name="front_camera_optical_fixed" type="fixed">
+    <parent link="front_camera_link"/><child link="front_camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="${-pi / 2} 0 ${-pi / 2}"/>
+  </joint>
+
+  <!-- 兼容使用 Odin 旧坐标名的点云工具 -->
+  <link name="lidar_link"/>
+  <joint name="lidar_alias_fixed" type="fixed">
+    <parent link="odin1_lite_link"/><child link="lidar_link"/>
+  </joint>
+</robot>

@@ -1,0 +1,30 @@
+# ==============================================================================
+# twist_mux.yaml —— 底盘速度多源仲裁（优先级数值越大越优先，timeout 内无消息则让位）
+# 优先级：裁判禁动(100) > 调试键盘/遥控(90) > 决策战术机动(50) > Nav2 路径跟踪(10)
+# 输出 /cmd_vel -> rv_serial/chassis_bridge_node
+# ==============================================================================
+twist_mux:
+  ros__parameters:
+    use_stamped: false
+    topics:
+      referee_halt:        # 裁判系统禁动 / 虚弱 / 底盘断电保护：零速覆盖
+        topic: /cmd_vel_referee_halt
+        timeout: 0.5
+        priority: 100
+      teleop:              # 赛前有线调试键盘/手柄
+        topic: /cmd_vel_teleop
+        timeout: 0.5
+        priority: 90
+      tactical:            # 行为树战术机动（如受击规避、虚弱回家直走）
+        topic: /cmd_vel_tactical
+        timeout: 0.3
+        priority: 50
+      navigation:          # Nav2 MPPI 输出
+        topic: /cmd_vel_nav
+        timeout: 0.5
+        priority: 10
+    locks:
+      estop_lock:
+        topic: /estop
+        timeout: 0.0
+        priority: 255

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>rv_serial</name>
+  <version>0.2.0</version>
+  <description>RoboVigor 2027 上下位机 0xA5 双向串口通信包（含 CRC8/CRC16 状态机解包、云台桥接与底盘裁判桥接）</description>
+  <maintainer email="captain@robovigor.org">RoboVigor Algorithm Team</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rv_interfaces</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
+
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sentry_sim</name>
+  <version>0.2.0</version>
+  <description>2027 RMUL 3V3 Gazebo 赛场模型 + 全向轮/大小Yaw/双雷达物理仿真 + 虚拟裁判联调面板</description>
+  <maintainer email="captain@robovigor.org">RoboVigor Algorithm Team</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>gazebo_dev</depend>
+  <depend>gazebo_ros</depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>tf2_ros</depend>
+
+  <exec_depend>sentry_description</exec_depend>
+  <exec_depend>sentry_perception</exec_depend>
+  <exec_depend>sentry_navigation</exec_depend>
+  <exec_depend>sentry_decision</exec_depend>
+  <exec_depend>rv_interfaces</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>gazebo_plugins</exec_depend>
+
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -1,0 +1,25 @@
+# 双雷达与相机安装外参，单位 m / rad，坐标 FLU (X前 Y左 Z上)，位姿相对各自父坐标系。
+# 来源：老学长 CAD 哨兵总装；机械组 CAD 定稿后在此与 assets/robot_cad/extrinsics_sheet.yaml 同步更新。
+# 注意：Mid-360S 与 Odin1 Lite 均安装在大 Yaw (gimbal_yaw_link) 上，随大 Yaw 旋转。
+assembly: 哨兵总装.SLDASM
+frames:
+  odin1_lite_mount_link:
+    parent: gimbal_yaw_link
+    part: O1-Lite-V1.1-1
+    xyz: 0.1184985 0.0008394 0.1489000
+    rpy: 0 0 0.012147
+  odin1_lite_link:
+    parent: odin1_lite_mount_link
+    # TX 窗在 (37, 15, 0) mm；出光面放在其正前方亚克力外 41 mm
+    xyz: 0.041 0.015 0
+    rpy: 0 0 0
+  mid360s_link:
+    parent: gimbal_yaw_link
+    part: mid-360-asm（带范围）V2.001-2
+    xyz: -0.1569718 0.1035010 0.2218618
+    rpy: -0.83775804 0 1.5829433
+  front_camera_link:
+    # 相机光学中心相对 small_yaw_link；待标定。数值源自 extrinsics_sheet (相对 pitch 轴，此处近似取静态 Pitch=0)
+    parent: small_yaw_link
+    xyz: 0.095 0.0 0.090
+    rpy: 0 0 0
