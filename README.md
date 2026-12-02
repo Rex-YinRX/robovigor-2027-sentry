@@ -80,7 +80,37 @@ flowchart LR
   ros2 run sentry_sim mock_referee_panel.py
   ```
 
-### 2. 双 Orin Nano 小电脑启动（队长合入 PR 后上车验证）
+### 2. 四块 Jetson Orin Nano 统一 IP 规划与 SSH 连接速查
+
+> 默认用户名：`robovigor`（登录密码及实验室 Wi-Fi 密码见队内文档）。有线网口（实测为 `enP8p1s0`）均设 `ipv4.never-default yes` 不抢默认路由；实验室 Wi-Fi（`robovigor_5G`）配置静态 IP、默认网关 `192.168.1.1`、DNS `192.168.1.1,223.5.5.5`（**仅限实验室日常调试与拉取镜像，上场检录前须按赛规禁用无线**）。
+
+| 主机名 | 兵种 / 角色 | `ROS_DOMAIN_ID` | USB-C 直连 IP | 实验室 Wi-Fi (`robovigor_5G`) | 车内有线 (`192.168.10.0/24`) |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| **`nano1`** | 步兵 自瞄板 | `2` | `192.168.55.1` | `192.168.1.51/24` | `192.168.10.11/24` |
+| **`nano2`** | 重装 自瞄板 | `3` | `192.168.55.1` | `192.168.1.52/24` | `192.168.10.12/24` |
+| **`nano3`** | **哨兵 Nano-A（自瞄板）** | `1` | `192.168.55.1` | `192.168.1.53/24` | `192.168.10.1/24` |
+| **`nano4`** | **哨兵 Nano-B（导航决策板）** | `1` | `192.168.55.1` | `192.168.1.54/24` | `192.168.10.2/24` |
+
+**三种场景 SSH 连接方式**：
+```bash
+# 场景 A：USB-C 数据线直连（4 块板统一保留默认 192.168.55.1，单台电脑勿同时插两块板）
+# 附加参数可避免换插不同板子时触发 SSH 主机密钥冲突警告：
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null robovigor@192.168.55.1
+
+# 场景 B：实验室 Wi-Fi（电脑与板子同连 robovigor_5G，推荐日常多板并行调试）
+ssh robovigor@192.168.1.51   # nano1（步兵）
+ssh robovigor@192.168.1.52   # nano2（重装）
+ssh robovigor@192.168.1.53   # nano3（哨兵 Nano-A）
+ssh robovigor@192.168.1.54   # nano4（哨兵 Nano-B）
+
+# 场景 C：车内交换机网线直连（先将本机有线口手动设为 192.168.10.100/24，不设网关）
+ssh robovigor@192.168.10.1   # nano3（哨兵 Nano-A）
+ssh robovigor@192.168.10.2   # nano4（哨兵 Nano-B）
+ssh robovigor@192.168.10.11  # nano1（步兵）
+ssh robovigor@192.168.10.12  # nano2（重装）
+```
+
+### 3. 双 Orin Nano 小电脑启动（队长合入 PR 后上车验证）
 ```bash
 # Nano-A 自瞄板 (192.168.10.1)
 docker compose -f docker/docker-compose.yml --profile vision up -d
