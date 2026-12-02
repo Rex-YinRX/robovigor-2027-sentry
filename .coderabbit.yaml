@@ -4,7 +4,7 @@
 language: "zh-CN"
 
 reviews:
-  profile: "chill"
+  profile: "assertive"
   request_changes_workflow: false
   high_level_summary: true
   collapse_walkthrough: false
@@ -24,20 +24,39 @@ reviews:
       instructions: "【红线警告】这是队长专属目录。若非队长提交，请直接标为高危并提醒打回；队员如需新增依赖，应在 PR 描述中申报，严禁直接修改 Dockerfile 或 docker-compose.yml。"
     - path: "scripts/host/**"
       instructions: "【红线警告】这是队长专属宿主机配置目录，队员严禁修改，请直接提醒打回。"
+    - path: "scripts/flight_recorder.sh"
+      instructions: "【红线警告】这是队长专属黑匣子录包脚本，队员严禁修改，请直接提醒打回。"
     - path: ".github/**"
       instructions: "【红线警告】这是队长专属 CI 与仓库配置目录，队员严禁修改，请直接提醒打回。"
+    - path: ".gitignore"
+      instructions: "【红线警告】这是队长专属仓库忽略规则文件，队员严禁修改，请直接提醒打回。"
     - path: "src/rv_interfaces/**"
       instructions: "【谨慎修改】涉及跨板/跨模块 ROS 2 消息接口变更，请提醒作者确认已与队长及所有相关小组同步。"
     - path: "src/rv_serial/rv_serial/protocol.py"
       instructions: "【谨慎修改】涉及上下位机 0xA5 串口协议定义，请重点检查字节对齐、CRC8/CRC16 校验与电控端一致性，并提醒确认已与电控同步。"
+    - path: "src/sentry_description/config/frames.yaml"
+      instructions: "【谨慎修改】涉及整车 TF 坐标系定义，请提醒作者确认已与视觉、导航及机械组同步核对。"
+    - path: "assets/robot_cad/extrinsics_sheet.yaml"
+      instructions: "【谨慎修改】涉及机械外参标定表，请检查单位与坐标系符号，并提醒作者确认已与视觉、导航及机械组同步。"
     - path: "src/**"
       instructions: |
-        请使用简体中文按以下 RoboVigor 2027 哨兵工程标准审查代码：
+        请使用简体中文按以下 RoboVigor 2027 哨兵工程标准严格审查代码逻辑与安全性：
         1. 严禁硬编码个人电脑绝对路径（如 /home/<user>/...），应使用 ROS 2 包路径或参数配置。
         2. 实车节点代码严禁引入 torch / ultralytics 等重型依赖（防止 Jetson Orin Nano 8GB 内存 OOM）。
-        3. 检查 ROS 2 (rclpy/rclcpp) 回调是否阻塞、资源关闭是否安全、是否存在除零或 NaN/Inf 风险。
-        4. 自瞄与串口模块：丢目标或通信超时必须保证 fire=0 / 速度归零；17mm 初速上限 25 m/s（目标 23.5 m/s），注意坐标系正负号不要重复取反。
-        5. 导航与决策模块：遵守 2027 全自主 0 操作手、无多机通信、固定 750 发弹药、复活虚弱必须最高优先级回己方补给区刷 RFID、隧道与敌方补给区禁行等硬约束。
+        3. 检查逻辑正确性与健壮性：条件反转、空输入/未初始化边界、除零或 NaN/Inf 风险、状态机死锁、ROS 2 回调阻塞、资源释放安全以及多线程共享数据竞态。
+        4. 检查时间与坐标一致性：计算 dt 或超时应使用 time.monotonic() 或 ROS Clock（兼容 use_sim_time），避免 time.time() 且防护 dt <= 0 跳变；核查 rad/deg、m/mm 单位、坐标系符号以及 TF 异常捕获与 QoS 匹配。
+        5. 自瞄与串口安全：丢目标或通信超时必须保证 fire=0 / 速度归零；17mm 初速上限 25 m/s（目标 23.5 m/s），注意坐标系正负号不要重复取反。
+        6. 导航与决策赛规硬约束：遵守 2027 全自主 0 操作手、无多机通信、固定 750 发弹药、复活虚弱必须最高优先级回己方补给区刷 RFID、隧道与敌方补给区禁行。
+    - path: "src/rv_autoaim/**"
+      instructions: "重点检查自瞄算法逻辑：yaw/pitch 跨越 ±π 时是否做角度归一化、丢目标后 tracker 重置与 fire=0 复位、PnP/弹道解算无解兜底、以及 dt 异常导致预测飞车。"
+    - path: "src/rv_serial/**"
+      instructions: "重点检查串口通信健壮性：断包/粘包解析、缓冲区边界、串口断线重连后是否清零残留控制指令，以及读写线程与 ROS 回调间的线程安全。"
+    - path: "src/sentry_decision/**"
+      instructions: "重点检查 py_trees 行为树逻辑：节点 RUNNING/SUCCESS/FAILURE 返回值是否正确、高优先级分支（如复活解虚弱/残血回血）是否会被低优先级抢占、以及是否每 tick 重复发送 Nav2 目标导致频繁重规划。"
+    - path: "**/config/**/*.yaml"
+      instructions: "检查 YAML 缩进与数据类型（避免数字被写成字符串），核对参数名、节点名与源码 declare_parameter/get_parameter 及 topic 名是否一致。"
+    - path: "**/launch/**/*.py"
+      instructions: "检查 launch 文件是否避免硬编码本机路径、是否正确传递 use_sim_time 与关键参数，以及命名空间/重映射（remappings）是否与节点订阅发布一致。"
 
 chat:
   auto_reply: true
