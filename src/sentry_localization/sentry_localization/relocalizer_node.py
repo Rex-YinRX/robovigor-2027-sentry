@@ -90,6 +90,7 @@ class RelocalizerNode(Node):
         self.declare_parameter("rmse_ok", 0.10)
         self.declare_parameter("inlier_ok", 0.55)
         self.declare_parameter("recheck_period_sec", 5.0)
+        self.declare_parameter("recheck_jump_m", 0.25)
 
         map_yaml = str(self.get_parameter("map_yaml").value)
         if not map_yaml:
@@ -108,6 +109,9 @@ class RelocalizerNode(Node):
         self.rmse_ok = float(self.get_parameter("rmse_ok").value)
         self.inlier_ok = float(self.get_parameter("inlier_ok").value)
         self.recheck_period = float(self.get_parameter("recheck_period_sec").value)
+        self.recheck_jump = float(self.get_parameter("recheck_jump_m").value)
+        if not all(math.isfinite(v) and v > 0 for v in (self.recheck_period, self.recheck_jump)):
+            raise ValueError("recheck_period_sec and recheck_jump_m must be finite and positive")
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -117,11 +121,26 @@ class RelocalizerNode(Node):
         self._frames = []
         self._t_map_odom = None
         self._last_check = self.get_clock().now()
+        self._status = "INIT"
         qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=2)
         self.create_subscription(PointCloud2, str(self.get_parameter("cloud_topic").value), self._on_cloud, qos)
         self.create_timer(0.1, self._on_timer)
 
+    def _check_time(self, now) -> None:
+        elapsed = (now - self._last_check).nanoseconds * 1e-9
+        if elapsed < 0:
+            self._frames.clear()
+            self._last_check = now
+            self._t_map_odom = None
+            self._set_status("INIT")
+        elif self._status == "CONVERGED" and elapsed > 2 * self.recheck_period:
+            # Allow one missed recheck, then require a new batch of observations.
+            self._frames.clear()
+            self._set_status("FAILED")
+
     def _on_cloud(self, msg: PointCloud2) -> None:
+        now = self.get_clock().now()
+        self._check_time(now)
         pts = np.array(
             [[p[0], p[1]] for p in point_cloud2.read_points(msg, field_names=("x", "y"), skip_nans=True)],
             dtype=np.float64,
@@ -132,16 +151,18 @@ class RelocalizerNode(Node):
         if len(self._frames) > self.n_frames:
             self._frames.pop(0)
 
-        now = self.get_clock().now()
         if len(self._frames) < self.n_frames:
             return
-        if self._t_map_odom is not None and (now - self._last_check).nanoseconds * 1e-9 < self.recheck_period:
+        elapsed = (now - self._last_check).nanoseconds * 1e-9
+        if self._t_map_odom is not None and 0 <= elapsed < self.recheck_period:
             return
         self._last_check = now
 
         try:
             tf = self.tf_buffer.lookup_transform("odom", "base_footprint", rclpy.time.Time(), timeout=Duration(seconds=0.02))
         except TransformException:
+            if self._t_map_odom is not None:
+                self._set_status("FAILED")
             return
         q, t = tf.transform.rotation, tf.transform.translation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
@@ -149,20 +170,34 @@ class RelocalizerNode(Node):
 
         guess = self.init_guess if self._t_map_odom is None else (self._t_map_odom @ t_odom_base)
         t_map_base, rmse, inlier = _icp_2d(np.vstack(self._frames), self.tree, guess)
-        if rmse < self.rmse_ok and inlier > self.inlier_ok:
-            self._t_map_odom = t_map_base @ np.linalg.inv(t_odom_base)
-            self.status_pub.publish(String(data="CONVERGED"))
+        # Compare the corrected base position, not the translation of the odom origin.
+        jump = np.linalg.norm(t_map_base[:2, 2] - guess[:2, 2])
+        if not (rmse < self.rmse_ok and inlier > self.inlier_ok
+                and np.isfinite(t_map_base).all()
+                and (self._t_map_odom is None or jump <= self.recheck_jump)):
+            self._set_status("FAILED")
+            return
+        self._t_map_odom = t_map_base @ np.linalg.inv(t_odom_base)
+        self._set_status("CONVERGED")
+
+    def _set_status(self, status: str) -> None:
+        self._status = status
+        self.status_pub.publish(String(data=status))
 
     def _on_timer(self) -> None:
-        if self._t_map_odom is None:
-            self.status_pub.publish(String(data="INIT"))
+        now = self.get_clock().now()
+        previous = self._status
+        self._check_time(now)
+        if self._status != "CONVERGED":
+            if previous == self._status:
+                self.status_pub.publish(String(data=self._status))
             return
         x = float(self._t_map_odom[0, 2])
         y = float(self._t_map_odom[1, 2])
         yaw = math.atan2(float(self._t_map_odom[1, 0]), float(self._t_map_odom[0, 0]))
 
         tf = TransformStamped()
-        tf.header.stamp = self.get_clock().now().to_msg()
+        tf.header.stamp = now.to_msg()
         tf.header.frame_id = "map"
         tf.child_frame_id = "odom"
         tf.transform.translation.x, tf.transform.translation.y = x, y

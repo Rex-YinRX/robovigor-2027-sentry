@@ -6,6 +6,12 @@
 ## 代码要求与目的
 仅使用拥有 360° 全景视野的 **Livox Mid-360S** 跑 `Point-LIO` 输出连续无跳变的 `odom -> base_footprint`，并由重定位节点在开局启动区对齐先验赛场地图输出稳定的 `map -> odom`。
 
+## 里程计和重定位状态
+
+使用 `nano_b_sentry.launch.py` 时，默认由 Point-LIO 提供里程计变换。显式设置 `use_point_lio:=false` 后，底盘桥使用轮速反馈发布 `odom → base_footprint`。此时不要同时启动其他发布该变换的节点。Point-LIO 运行中失效不会自动切换来源。
+
+重定位节点通过 `/localization/status` 报告状态。首次配准通过后发布 `CONVERGED`，并开始广播 `map → odom`。后续配准质量不达标、平面修正超过 `recheck_jump_m`（默认 0.25 m）、复检时缺失里程计 TF，或超过两个复检周期（默认 10 s）没有完成复检，都会报告 `FAILED` 并暂停广播。上次结果仅用作下一次配准的初值。配准通过后恢复广播。暂停广播不会清空其他节点的 TF 缓存。
+
 ## 现有问题与队员改进方向（请自行思考实现）
 1. **对称场地开局错位**：2027 RMUL `12m × 8m` 场地呈中心对称，当前 `relocalizer_node.py` 仅使用 2D 边界点做点到点 ICP，若上场时车头摆放歪斜较大易收敛到错误局部解；实车扫出 `.pcd` 三维点云地图后，思考如何接入 3D GICP（见 `third_party.repos`）利用三维高地结构提高重定位鲁棒性。
 2. **大 Yaw 旋转下的 Point-LIO 外参**：由于 Mid-360S 固连在大 Yaw 转台上，当大 Yaw 转动而底盘同时平移时，Point-LIO 输出的里程计位于雷达/IMU 系，思考如何与大 Yaw 编码器准确变换回底盘 `base_footprint` 系。

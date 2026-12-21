@@ -17,9 +17,30 @@ from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch_ros.actions import Node
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from nav2_common.launch import RewrittenYaml
+
+
+def _chassis(context, ser_share):
+    # Exactly one odometry source owns the base transform on Nano-B.
+    use_lio = IfCondition(LaunchConfiguration("use_point_lio")).evaluate(context)
+    params = RewrittenYaml(
+        source_file=str(ser_share / "config" / "serial_params.yaml"),
+        param_rewrites={
+            "chassis_bridge_node.ros__parameters.publish_odom_tf": "false" if use_lio else "true",
+        },
+        convert_types=True,
+    )
+    return [IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(str(ser_share / "launch" / "chassis_bridge.launch.py")),
+        launch_arguments={
+            "serial_port": LaunchConfiguration("serial_port"),
+            "params_file": params,
+        }.items(),
+    )]
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -43,10 +64,7 @@ def generate_launch_description() -> LaunchDescription:
                 ),
                 launch_arguments={"use_sim_time": "false", "rviz": "false", "preview_joints": "false"}.items(),
             ),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(str(ser_share / "launch" / "chassis_bridge.launch.py")),
-                launch_arguments={"serial_port": LaunchConfiguration("serial_port")}.items(),
-            ),
+            OpaqueFunction(function=_chassis, args=[ser_share]),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(str(sens_share / "launch" / "dual_lidar.launch.py")),
                 launch_arguments={
