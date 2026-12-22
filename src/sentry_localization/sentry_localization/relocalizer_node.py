@@ -16,6 +16,7 @@
        利用高地挡板三维特征消除对称歧义，并在被冲撞打滑后触发更可靠的自动重定位。
 ================================================================================
 """
+from collections import deque
 import math
 from pathlib import Path
 from typing import Tuple
@@ -29,11 +30,12 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from scipy.spatial import cKDTree
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
-from std_msgs.msg import String
+from std_msgs.msg import String, UInt64MultiArray
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 import yaml
 
 
+_WAIT_FOR_EPOCH = object()
 _MAX_AGE_NS = 500_000_000  # wheel TF and recovery clouds
 
 
@@ -122,7 +124,10 @@ class RelocalizerNode(Node):
         self.status_pub = self.create_publisher(String, "/localization/status", 5)
 
         self._wheel_odom = self.declare_parameter("wheel_odom", False).value
-        self._wheel_sample = None  # publisher GID, stamp, last trusted map pose
+        self._epochs = deque(maxlen=32)
+        if self._wheel_odom:
+            self.create_subscription(UInt64MultiArray, "/chassis/odom_epoch", self._on_epoch, 10)
+        self._wheel_sample = None  # (publisher GID, bridge epoch), stamp, trusted map pose
         self._recovery_seed = self._candidate = None
         self._cloud_stamp = None
         self._frames = []
@@ -138,6 +143,7 @@ class RelocalizerNode(Node):
         if elapsed < 0:
             self._frames.clear()
             self._last_check = now
+            self._epochs.clear()
             self._t_map_odom = self._wheel_sample = None
             self._recovery_seed = self._candidate = None
             self._set_status("INIT")
@@ -145,6 +151,10 @@ class RelocalizerNode(Node):
             # Allow one missed recheck, then require a new batch of observations.
             self._frames.clear()
             self._set_status("FAILED")
+
+    def _on_epoch(self, msg: UInt64MultiArray) -> None:
+        if len(msg.data) == 2:
+            self._epochs.append(tuple(msg.data))
 
     def _odom_pose(self, now):
         try:
@@ -162,10 +172,23 @@ class RelocalizerNode(Node):
         stamp = rclpy.time.Time.from_msg(tf.header.stamp)
         if len(publishers) != 1 or not 0 <= (now - stamp).nanoseconds <= _MAX_AGE_NS:
             return None
+        # Match the exact TF sample, never the last tag delivered by DDS.
+        epochs = {epoch for ns, epoch in self._epochs if ns == stamp.nanoseconds}
         gid = bytes(publishers[0].endpoint_gid)
+        if not epochs and self._wheel_sample is not None:
+            # A tag can lag its TF. Skip this tick without declaring a restart.
+            (last_gid, _), verified, _ = self._wheel_sample
+            if gid == last_gid and 0 <= (now - verified).nanoseconds <= _MAX_AGE_NS:
+                return _WAIT_FOR_EPOCH
+        if len(epochs) != 1:
+            return None
+        source = (gid, epochs.pop())
         if self._wheel_sample is not None:
-            old_gid, old_stamp, last_pose = self._wheel_sample
-            if gid != old_gid:
+            (old_gid, old_epoch), old_stamp, last_pose = self._wheel_sample
+            # Discovery and TF are independent. Neither can advance the origin alone.
+            if (source[0] != old_gid) != (source[1] != old_epoch) or stamp < old_stamp:
+                return None
+            if source[0] != old_gid:
                 # Reject cached TF and ambiguous restarts far from the new origin.
                 gap = (stamp - old_stamp).nanoseconds * 1e-9
                 if not (0 < gap <= 2 * self.recheck_period and
@@ -173,11 +196,12 @@ class RelocalizerNode(Node):
                     return None
                 self._recovery_seed = last_pose
                 self._cloud_stamp = stamp
-                self._wheel_sample = (gid, stamp, last_pose)
+                self._wheel_sample = (source, stamp, last_pose)
                 self._set_status("FAILED")
                 self.get_logger().warn("Wheel odometry restarted, verifying map alignment")
         if self._status == "CONVERGED":
-            self._wheel_sample = (gid, stamp, self._t_map_odom @ pose)
+            self._wheel_sample = (source, stamp, self._t_map_odom @ pose)
+        self._sample_source = source, stamp
         return pose
 
     def _on_cloud(self, msg: PointCloud2) -> None:
@@ -207,9 +231,10 @@ class RelocalizerNode(Node):
         elapsed = (now - self._last_check).nanoseconds * 1e-9
         if self._t_map_odom is not None and self._recovery_seed is None and 0 <= elapsed < self.recheck_period:
             return
-        self._last_check = now
-
         t_odom_base = self._odom_pose(now)
+        if t_odom_base is _WAIT_FOR_EPOCH:
+            return
+        self._last_check = now
         if t_odom_base is None or not self._frames:
             if self._t_map_odom is not None:
                 self._set_status("FAILED")
@@ -242,6 +267,8 @@ class RelocalizerNode(Node):
                     abs(math.atan2(delta[1, 0], delta[0, 0])) > math.radians(5)):
                 return
             self._recovery_seed = self._candidate = None
+        if self._wheel_odom:
+            self._wheel_sample = (*self._sample_source, t_map_base)
         self._t_map_odom = alignment
         self._set_status("CONVERGED")
 
@@ -256,9 +283,13 @@ class RelocalizerNode(Node):
         now = self.get_clock().now()
         previous = self._status
         self._check_time(now)
-        if self._wheel_odom and self._t_map_odom is not None and self._odom_pose(now) is None:
-            self._set_status("FAILED")
-            return
+        if self._wheel_odom and self._t_map_odom is not None:
+            pose = self._odom_pose(now)
+            if pose is _WAIT_FOR_EPOCH:
+                return
+            if pose is None:
+                self._set_status("FAILED")
+                return
         if self._status != "CONVERGED":
             if previous == self._status:
                 self.status_pub.publish(String(data=self._status))

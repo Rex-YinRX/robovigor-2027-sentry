@@ -27,7 +27,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 import serial
 from serial import SerialException
-from std_msgs.msg import UInt8
+from std_msgs.msg import UInt8, UInt64MultiArray
 from tf2_ros import TransformBroadcaster
 
 from rv_interfaces.msg import RefereeState
@@ -120,6 +120,10 @@ class ChassisBridgeNode(Node):
         self._odom_pub = self.create_publisher(Odometry, "/chassis/odom", 10)
         self._joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self._tf_broadcaster = TransformBroadcaster(self) if self.publish_odom_tf else None
+
+        if self.publish_odom_tf:
+            self._odom_epoch = time.monotonic_ns()
+            self._epoch_pub = self.create_publisher(UInt64MultiArray, "/chassis/odom_epoch", 10)
 
         self._cmd_vel_sub = self.create_subscription(
             Twist, "/cmd_vel", self._on_cmd_vel, 10, callback_group=self._cb_group
@@ -260,7 +264,8 @@ class ChassisBridgeNode(Node):
                     self.get_logger().warn(f"Invalid 0x0103 length: {exc}")
 
     def _publish_odom_and_joint(self, p: ChassisOdomPayload) -> None:
-        now_stamp = self.get_clock().now().to_msg()
+        now = self.get_clock().now()
+        now_stamp = now.to_msg()
         now_mono = time.monotonic()
         dt = 0.0 if self._last_odom_mono is None else min(0.1, max(0.0, now_mono - self._last_odom_mono))
         self._last_odom_mono = now_mono
@@ -295,6 +300,8 @@ class ChassisBridgeNode(Node):
         self._odom_pub.publish(odom)
 
         if self._tf_broadcaster is not None:
+            # Humble rclpy does not expose the publisher GID on a received TF.
+            self._epoch_pub.publish(UInt64MultiArray(data=[now.nanoseconds, self._odom_epoch]))
             tf_msg = TransformStamped()
             tf_msg.header = odom.header
             tf_msg.child_frame_id = "base_footprint"

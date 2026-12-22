@@ -109,12 +109,18 @@ def wheel(node, monkeypatch):
     publishers = [Mock(endpoint_gid=[1])]
     monkeypatch.setattr(node, "get_publishers_info_by_topic", lambda _: publishers)
 
-    def sample(x):
+    def tag(epoch):
+        stamp = rclpy.time.Time.from_msg(tf.header.stamp)
+        node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, epoch]))
+
+    def sample(x, epoch=None):
         tf.header.stamp = node.get_clock().now().to_msg()
         tf.transform.translation.x = x
+        tag(epoch if epoch is not None else publishers[0].endpoint_gid[0])
         node._on_timer()
 
     tf.header.stamp = node.get_clock().now().to_msg()
+    tag(1)
     scan = converge(node)
     sample(0.5)
     return publishers, sample, scan - [0.5, 0.0]
@@ -141,6 +147,62 @@ def test_wheel_restart_requires_two_new_matches(node, wheel):
     assert node._status == "CONVERGED" and node.tf_pub.sendTransform.call_count == 3
     expected = node.init_guess @ loc._pose_to_mat(0.5, 0.0, 0.0)
     np.testing.assert_allclose(node._t_map_odom, expected, atol=1e-4)
+
+
+@pytest.mark.parametrize("tf_first", [True, False], ids=["tf_first", "gid_first"])
+def test_restart_delivery_order(node, wheel, tf_first):
+    publishers, sample, scan = wheel
+    if not tf_first:
+        # Near origin: even an unseen old TF passes the restart distance check.
+        sample(0.2)
+        scan = scan + [0.3, 0.0]
+    previous = node._wheel_sample
+    broadcasts = node.tf_pub.sendTransform.call_count
+    if tf_first:
+        sample(0.0, epoch=2)  # new TF, discovery still shows old GID
+    else:
+        publishers[0].endpoint_gid = [2]
+        sample(0.2, epoch=1)  # newer stamp than previous, still from old bridge
+    assert node._status == "FAILED"
+    assert node._wheel_sample is previous and node._recovery_seed is None
+    feed(node, scan)
+    feed(node, scan)
+    node._on_timer()
+    assert node.tf_pub.sendTransform.call_count == broadcasts
+
+    publishers[0].endpoint_gid = [2]
+    sample(0.0, epoch=2)
+    np.testing.assert_allclose(node._recovery_seed, previous[2])
+    feed(node, scan)
+    node._on_timer()
+    assert node._status == "FAILED" and node.tf_pub.sendTransform.call_count == broadcasts
+    feed(node, scan)
+    node._on_timer()
+    assert node._status == "CONVERGED" and node.tf_pub.sendTransform.call_count == broadcasts + 1
+    np.testing.assert_allclose(node._t_map_odom, previous[2], atol=1e-4)
+
+
+def test_missing_epoch_never_reuses_last_tag(node, wheel):
+    tf = node.tf_buffer.lookup_transform.return_value
+    tf.header.stamp = node.get_clock().now().to_msg()
+    tf.transform.translation.x = 0.0
+    previous = node._wheel_sample
+    node._on_timer()
+    assert node._wheel_sample is previous and node.tf_pub.sendTransform.call_count == 2
+    assert node._status == "CONVERGED"
+    stamp = rclpy.time.Time.from_msg(tf.header.stamp)
+    node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, 1]))
+    node._on_timer()
+    assert node._status == "CONVERGED" and node.tf_pub.sendTransform.call_count == 3
+
+
+def test_continuously_missing_epoch_times_out(node, wheel):
+    source, stamp, pose = node._wheel_sample
+    node._wheel_sample = (source, stamp - Duration(seconds=1), pose)
+    tf = node.tf_buffer.lookup_transform.return_value
+    tf.header.stamp = node.get_clock().now().to_msg()
+    node._on_timer()
+    assert node._status == "FAILED" and node.tf_pub.sendTransform.call_count == 2
 
 
 def test_stale_wheel_tf_suspends_broadcast(node, wheel):
