@@ -34,6 +34,9 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformL
 import yaml
 
 
+_MAX_AGE_NS = 500_000_000  # wheel TF and recovery clouds
+
+
 def _pose_to_mat(x: float, y: float, yaw: float) -> np.ndarray:
     c, s = math.cos(yaw), math.sin(yaw)
     return np.array([[c, -s, x], [s, c, y], [0.0, 0.0, 1.0]])
@@ -118,6 +121,10 @@ class RelocalizerNode(Node):
         self.tf_pub = TransformBroadcaster(self)
         self.status_pub = self.create_publisher(String, "/localization/status", 5)
 
+        self._wheel_odom = self.declare_parameter("wheel_odom", False).value
+        self._wheel_sample = None  # publisher GID, stamp, last trusted map pose
+        self._recovery_seed = self._candidate = None
+        self._cloud_stamp = None
         self._frames = []
         self._t_map_odom = None
         self._last_check = self.get_clock().now()
@@ -131,22 +138,66 @@ class RelocalizerNode(Node):
         if elapsed < 0:
             self._frames.clear()
             self._last_check = now
-            self._t_map_odom = None
+            self._t_map_odom = self._wheel_sample = None
+            self._recovery_seed = self._candidate = None
             self._set_status("INIT")
         elif self._status == "CONVERGED" and elapsed > 2 * self.recheck_period:
             # Allow one missed recheck, then require a new batch of observations.
             self._frames.clear()
             self._set_status("FAILED")
 
+    def _odom_pose(self, now):
+        try:
+            tf = self.tf_buffer.lookup_transform("odom", "base_footprint", rclpy.time.Time(),
+                                                 timeout=Duration(seconds=0 if self._wheel_odom else 0.02))
+        except TransformException:
+            return None
+        q, t = tf.transform.rotation, tf.transform.translation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        pose = _pose_to_mat(t.x, t.y, yaw)
+        if not self._wheel_odom:
+            return pose
+
+        publishers = self.get_publishers_info_by_topic("/chassis/odom")
+        stamp = rclpy.time.Time.from_msg(tf.header.stamp)
+        if len(publishers) != 1 or not 0 <= (now - stamp).nanoseconds <= _MAX_AGE_NS:
+            return None
+        gid = bytes(publishers[0].endpoint_gid)
+        if self._wheel_sample is not None:
+            old_gid, old_stamp, last_pose = self._wheel_sample
+            if gid != old_gid:
+                # Reject cached TF and ambiguous restarts far from the new origin.
+                gap = (stamp - old_stamp).nanoseconds * 1e-9
+                if not (0 < gap <= 2 * self.recheck_period and
+                        math.hypot(t.x, t.y) <= self.recheck_jump and abs(yaw) <= 0.25):
+                    return None
+                self._recovery_seed = last_pose
+                self._cloud_stamp = stamp
+                self._wheel_sample = (gid, stamp, last_pose)
+                self._set_status("FAILED")
+                self.get_logger().warn("Wheel odometry restarted, verifying map alignment")
+        if self._status == "CONVERGED":
+            self._wheel_sample = (gid, stamp, self._t_map_odom @ pose)
+        return pose
+
     def _on_cloud(self, msg: PointCloud2) -> None:
         now = self.get_clock().now()
         self._check_time(now)
+        if self._recovery_seed is not None:
+            stamp = rclpy.time.Time.from_msg(msg.header.stamp)
+            if stamp <= self._cloud_stamp or not 0 <= (now - stamp).nanoseconds <= _MAX_AGE_NS:
+                return
+            if (stamp - self._cloud_stamp).nanoseconds > _MAX_AGE_NS:
+                self._frames.clear()
+                self._candidate = None
         pts = np.array(
             [[p[0], p[1]] for p in point_cloud2.read_points(msg, field_names=("x", "y"), skip_nans=True)],
             dtype=np.float64,
         )
         if len(pts) < 20:
             return
+        if self._recovery_seed is not None:
+            self._cloud_stamp = stamp
         self._frames.append(pts)
         if len(self._frames) > self.n_frames:
             self._frames.pop(0)
@@ -154,21 +205,18 @@ class RelocalizerNode(Node):
         if len(self._frames) < self.n_frames:
             return
         elapsed = (now - self._last_check).nanoseconds * 1e-9
-        if self._t_map_odom is not None and 0 <= elapsed < self.recheck_period:
+        if self._t_map_odom is not None and self._recovery_seed is None and 0 <= elapsed < self.recheck_period:
             return
         self._last_check = now
 
-        try:
-            tf = self.tf_buffer.lookup_transform("odom", "base_footprint", rclpy.time.Time(), timeout=Duration(seconds=0.02))
-        except TransformException:
+        t_odom_base = self._odom_pose(now)
+        if t_odom_base is None or not self._frames:
             if self._t_map_odom is not None:
                 self._set_status("FAILED")
             return
-        q, t = tf.transform.rotation, tf.transform.translation
-        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
-        t_odom_base = _pose_to_mat(t.x, t.y, yaw)
 
-        guess = self.init_guess if self._t_map_odom is None else (self._t_map_odom @ t_odom_base)
+        anchor = self._recovery_seed if self._recovery_seed is not None else self._t_map_odom
+        guess = self.init_guess if anchor is None else anchor @ t_odom_base
         t_map_base, rmse, inlier = _icp_2d(np.vstack(self._frames), self.tree, guess)
         # Compare the corrected base position, not the translation of the odom origin.
         jump = np.linalg.norm(t_map_base[:2, 2] - guess[:2, 2])
@@ -177,10 +225,30 @@ class RelocalizerNode(Node):
                 and (self._t_map_odom is None or jump <= self.recheck_jump)):
             self._set_status("FAILED")
             return
-        self._t_map_odom = t_map_base @ np.linalg.inv(t_odom_base)
+        alignment = t_map_base @ np.linalg.inv(t_odom_base)
+        if self._recovery_seed is not None:
+            correction = np.linalg.inv(guess) @ t_map_base
+            if abs(math.atan2(correction[1, 0], correction[0, 0])) > math.radians(15):
+                self._set_status("FAILED")
+                return
+            # Require two disjoint batches agreeing within 5 cm and 5 degrees.
+            self._frames.clear()
+            prev = self._candidate
+            self._candidate = alignment
+            if prev is None:
+                return
+            delta = np.linalg.inv(prev) @ alignment
+            if (np.linalg.norm(delta[:2, 2]) > 0.05 or
+                    abs(math.atan2(delta[1, 0], delta[0, 0])) > math.radians(5)):
+                return
+            self._recovery_seed = self._candidate = None
+        self._t_map_odom = alignment
         self._set_status("CONVERGED")
 
     def _set_status(self, status: str) -> None:
+        if status == "FAILED" and self._wheel_odom:
+            self._candidate = None
+            self._frames.clear()
         self._status = status
         self.status_pub.publish(String(data=status))
 
@@ -188,6 +256,9 @@ class RelocalizerNode(Node):
         now = self.get_clock().now()
         previous = self._status
         self._check_time(now)
+        if self._wheel_odom and self._t_map_odom is not None and self._odom_pose(now) is None:
+            self._set_status("FAILED")
+            return
         if self._status != "CONVERGED":
             if previous == self._status:
                 self.status_pub.publish(String(data=self._status))

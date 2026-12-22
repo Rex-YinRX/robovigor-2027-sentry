@@ -33,7 +33,8 @@ def node():
 def feed(node, xy):
     pts = np.column_stack([xy, np.full(len(xy), 0.2)])
     for _ in range(node.n_frames):
-        msg = create_cloud_xyz32(Header(frame_id="base_footprint"), pts.tolist())
+        header = Header(frame_id="base_footprint", stamp=node.get_clock().now().to_msg())
+        msg = create_cloud_xyz32(header, pts.tolist())
         node._on_cloud(msg)
 
 
@@ -85,3 +86,82 @@ def test_missing_cloud_and_clock_reset(node):
     assert node.status_pub.publish.call_args.args[0].data == "INIT"
     assert not node._frames and node._t_map_odom is None
     node.tf_pub.sendTransform.assert_called_once()
+
+
+@pytest.fixture
+def wheel(node, monkeypatch):
+    # Advance simulated time independently of CPU time spent in ICP.
+    clock = Mock()
+    now = node.get_clock().now()
+
+    def tick():
+        nonlocal now
+        now += Duration(seconds=0.001)
+        return now
+
+    clock.now.side_effect = tick
+    monkeypatch.setattr(node, "get_clock", lambda: clock)
+    node._wheel_odom = True
+    node.tf_buffer = Mock()
+    tf = TransformStamped()
+    tf.transform.rotation.w = 1.0
+    node.tf_buffer.lookup_transform.return_value = tf
+    publishers = [Mock(endpoint_gid=[1])]
+    monkeypatch.setattr(node, "get_publishers_info_by_topic", lambda _: publishers)
+
+    def sample(x):
+        tf.header.stamp = node.get_clock().now().to_msg()
+        tf.transform.translation.x = x
+        node._on_timer()
+
+    tf.header.stamp = node.get_clock().now().to_msg()
+    scan = converge(node)
+    sample(0.5)
+    return publishers, sample, scan - [0.5, 0.0]
+
+
+def test_wheel_restart_requires_two_new_matches(node, wheel):
+    publishers, sample, scan = wheel
+    publishers[0].endpoint_gid = [2]
+    node._on_timer()  # cached TF
+    assert node._status == "FAILED" and node._recovery_seed is None
+    sample(0.0)
+    old = Header(frame_id="base_footprint", stamp=node._cloud_stamp.to_msg())
+    node._on_cloud(create_cloud_xyz32(old, [[1., 2., 0.2]] * 80))
+    assert not node._frames
+    feed(node, scan)
+    assert node._candidate is not None
+    feed(node, np.full((80, 2), 6.0))
+    assert node._candidate is None
+    feed(node, scan)
+    node._on_timer()
+    assert node._status == "FAILED" and node.tf_pub.sendTransform.call_count == 2
+    feed(node, scan)
+    node._on_timer()
+    assert node._status == "CONVERGED" and node.tf_pub.sendTransform.call_count == 3
+    expected = node.init_guess @ loc._pose_to_mat(0.5, 0.0, 0.0)
+    np.testing.assert_allclose(node._t_map_odom, expected, atol=1e-4)
+
+
+def test_stale_wheel_tf_suspends_broadcast(node, wheel):
+    tf = node.tf_buffer.lookup_transform.return_value
+    tf.header.stamp = (node.get_clock().now() - Duration(seconds=1)).to_msg()
+    node._on_timer()
+    assert node._status == "FAILED" and node.tf_pub.sendTransform.call_count == 2
+
+
+def test_return_to_origin_is_not_a_restart(node, wheel):
+    _, sample, _ = wheel
+    sample(0.0)
+    assert node._status == "CONVERGED" and node._recovery_seed is None
+
+
+def test_ambiguous_or_displaced_wheel_restart_stays_failed(node, wheel):
+    publishers, sample, _ = wheel
+    publishers.append(Mock(endpoint_gid=[2]))
+    sample(0.0)
+    assert node._status == "FAILED"
+    publishers.pop(0)
+    sample(0.6)
+    assert node._recovery_seed is None
+    assert node.tf_pub.sendTransform.call_count == 2

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
+from launch.conditions import IfCondition
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -18,11 +19,14 @@ def _start(context):
     share = Path(get_package_share_directory('sentry_localization'))
     use_sim = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
     color = LaunchConfiguration('robot_color').perform(context)
+    use_lio = IfCondition(LaunchConfiguration('use_point_lio')).evaluate(context)
+    simulation = IfCondition(LaunchConfiguration('use_sim_time')).evaluate(context)
     actions = [Node(package='sentry_localization', executable='relocalizer_node', name='relocalizer_node',
                     output='screen',
                     parameters=[str(share / 'config/icp_relocalization.yaml'),
-                                {'use_sim_time': use_sim, 'robot_color': color}])]
-    if LaunchConfiguration('use_point_lio').perform(context).lower() in ('true', '1'):
+                                {'use_sim_time': use_sim, 'robot_color': color,
+                                  'wheel_odom': not use_lio and not simulation}])]
+    if use_lio:
         try:
             get_package_share_directory('point_lio')
             actions.append(Node(package='point_lio', executable='pointlio_mapping', name='point_lio',
