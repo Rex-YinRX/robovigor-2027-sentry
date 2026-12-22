@@ -21,24 +21,16 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Opaq
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from nav2_common.launch import RewrittenYaml
 
 
 def _chassis(context, ser_share):
-    # Exactly one odometry source owns the base transform on Nano-B.
     use_lio = IfCondition(LaunchConfiguration("use_point_lio")).evaluate(context)
-    params = RewrittenYaml(
-        source_file=str(ser_share / "config" / "serial_params.yaml"),
-        param_rewrites={
-            "chassis_bridge_node.ros__parameters.publish_odom_tf": "false" if use_lio else "true",
-        },
-        convert_types=True,
-    )
     return [IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(ser_share / "launch" / "chassis_bridge.launch.py")),
         launch_arguments={
             "serial_port": LaunchConfiguration("serial_port"),
-            "params_file": params,
+            "params_file": LaunchConfiguration("params_file"),
+            "publish_odom_tf": "false" if use_lio else "true",
         }.items(),
     )]
 
@@ -55,6 +47,10 @@ def generate_launch_description() -> LaunchDescription:
         [
             DeclareLaunchArgument("robot_color", default_value="red"),
             DeclareLaunchArgument("serial_port", default_value="/dev/rv_chassis"),
+            DeclareLaunchArgument(
+                "params_file", default_value=str(ser_share / "config" / "serial_params.yaml"),
+                description="Chassis bridge parameter file",
+            ),
             DeclareLaunchArgument("enable_mid360", default_value="true"),
             DeclareLaunchArgument("enable_odin", default_value="true"),
             DeclareLaunchArgument("use_point_lio", default_value="true"),
