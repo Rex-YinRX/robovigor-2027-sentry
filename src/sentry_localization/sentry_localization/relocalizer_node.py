@@ -142,7 +142,7 @@ class RelocalizerNode(Node):
             self._pair_ns = _fusion_pair_ns()
             self.create_subscription(UInt64MultiArray, "/chassis/odom_epoch", self._on_epoch, 10)
         self._wheel_sample = None  # (publisher GID, bridge epoch), stamp, trusted map pose
-        self._trusted_stamp = None
+        self._trusted_stamp = self._recovery_started = None
         self._recovery_seed = self._candidate = None
         self._cloud_stamp = None
         self._frames = []
@@ -159,13 +159,18 @@ class RelocalizerNode(Node):
 
     def _on_rewind(self, _jump):
         # The clock may catch up before the next cloud or timer callback.
+        # Clear dynamic TF before new samples arrive. Static transforms survive.
+        self.tf_buffer.clear()
         self._clock_rewound = True
 
     def _check_time(self, now) -> None:
         elapsed = (now - self._last_check).nanoseconds * 1e-9
         previous, self._last_seen = self._last_seen, now
         if self._clock_rewound or now < previous or elapsed < 0:
+            if not self._clock_rewound:
+                self.tf_buffer.clear()
             self._clock_rewound = False
+            self._recovery_started = None
             self._cloud_stamp = None
             self._frames.clear()
             self._last_check = now
@@ -250,9 +255,13 @@ class RelocalizerNode(Node):
             if (source[0] != old_gid) != (source[1] != old_epoch) or stamp < old_stamp:
                 return None
             if source[0] != old_gid or self._recovery_seed is not None:
-                # Unverified intermediate restarts cannot refresh the recovery window.
+                # Only the first accepted restart gets a minimum verification period.
                 age = (now - self._trusted_stamp).nanoseconds * 1e-9
-                if not 0 <= age <= 2 * self.recheck_period:
+                limit = 2 * self.recheck_period
+                if source[0] == old_gid and self._recovery_started is not None:
+                    accepted = (self._recovery_started - self._trusted_stamp).nanoseconds * 1e-9
+                    limit = max(limit, accepted + self.recheck_period)
+                if not 0 <= age <= limit:
                     return None
             if source[0] != old_gid:
                 # Reject cached TF and ambiguous restarts far from the new origin.
@@ -260,6 +269,8 @@ class RelocalizerNode(Node):
                 if not (0 < gap <= 2 * self.recheck_period and
                         math.hypot(t.x, t.y) <= self.recheck_jump and abs(yaw) <= 0.25):
                     return None
+                if self._recovery_started is None:
+                    self._recovery_started = now
                 self._recovery_seed = last_pose
                 self._cloud_stamp = stamp
                 self._wheel_sample = (source, stamp, last_pose)
@@ -349,7 +360,7 @@ class RelocalizerNode(Node):
             if (np.linalg.norm(delta[:2, 2]) > 0.05 or
                     abs(math.atan2(delta[1, 0], delta[0, 0])) > math.radians(5)):
                 return
-            self._recovery_seed = self._candidate = None
+            self._recovery_seed = self._candidate = self._recovery_started = None
         if self._wheel_odom:
             self._wheel_sample = (*self._sample_source, t_map_base)
             self._trusted_stamp = self._sample_source[1]

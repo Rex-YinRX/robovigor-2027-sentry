@@ -99,6 +99,25 @@ def test_rewind_after_last_icp_resets_state(node):
     node.tf_pub.sendTransform.assert_called_once()
 
 
+def test_rewind_drops_dynamic_tf_but_keeps_static_tf(node):
+    scan = converge(node)
+    now = node.get_clock().now()
+    tf = TransformStamped()
+    tf.header.frame_id = "base_footprint"
+    tf.child_frame_id = "sensor"
+    tf.header.stamp = now.to_msg()
+    tf.transform.rotation.w = 1.0
+    node.tf_buffer.set_transform(tf, "test")
+    latest = rclpy.time.Time()
+    assert node.tf_buffer.can_transform("odom", "sensor", latest)
+    node._on_rewind(None)
+    node._check_time(now)
+    assert not node.tf_buffer.can_transform("odom", "sensor", latest)
+    assert node.tf_buffer.can_transform("odom", "base_footprint", latest)
+    feed(node, scan)
+    assert node._status == "CONVERGED"
+
+
 def test_missing_cloud_and_clock_reset(node):
     converge(node)
     node._last_check -= Duration(seconds=11)
@@ -260,6 +279,25 @@ def test_unverified_restart_does_not_extend_window(node, wheel, second, expected
         sample(0.0)
         assert node._status == "FAILED" and node._trusted_stamp == start
     feed(node, scan)
+    feed(node, scan)
+    node._on_timer()
+    assert node._status == expected
+    assert node.tf_pub.sendTransform.call_count == (3 if expected == "CONVERGED" else 2)
+
+
+@pytest.mark.parametrize("delay,expected", [(0, "CONVERGED"), (5, "FAILED")])
+def test_late_restart_has_bounded_verification_time(node, wheel, delay, expected):
+    publishers, sample, scan = wheel
+    clock = node.get_clock()
+    clock.now.side_effect = None
+    start = node._trusted_stamp
+    clock.now.return_value = start + Duration(seconds=9.9)
+    publishers[0].endpoint_gid = [2]
+    sample(0.0)
+    assert node._recovery_seed is not None
+    clock.now.return_value += Duration(seconds=delay)
+    feed(node, scan)
+    assert node._status == "FAILED"
     feed(node, scan)
     node._on_timer()
     assert node._status == expected
