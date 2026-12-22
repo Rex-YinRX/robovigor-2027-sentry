@@ -125,6 +125,7 @@ class RelocalizerNode(Node):
 
         self._wheel_odom = self.declare_parameter("wheel_odom", False).value
         self._epochs = deque(maxlen=32)
+        self._pending_epoch = self._pending_match = None
         if self._wheel_odom:
             self.create_subscription(UInt64MultiArray, "/chassis/odom_epoch", self._on_epoch, 10)
         self._wheel_sample = None  # (publisher GID, bridge epoch), stamp, trusted map pose
@@ -144,6 +145,7 @@ class RelocalizerNode(Node):
             self._frames.clear()
             self._last_check = now
             self._epochs.clear()
+            self._pending_epoch = self._pending_match = None
             self._t_map_odom = self._wheel_sample = None
             self._recovery_seed = self._candidate = None
             self._set_status("INIT")
@@ -153,10 +155,23 @@ class RelocalizerNode(Node):
             self._set_status("FAILED")
 
     def _on_epoch(self, msg: UInt64MultiArray) -> None:
-        if len(msg.data) == 2:
-            self._epochs.append(tuple(msg.data))
+        if len(msg.data) < 3:
+            return
+        ns, epoch, *gid = msg.data
+        if any(value > 255 for value in gid):
+            return
+        self._epochs.append((ns, (bytes(gid), epoch)))
+        if ns == self._pending_epoch:
+            # Retry the skipped work now, before the next TF overtakes this tag.
+            self._pending_epoch = None
+            now = self.get_clock().now()
+            self._check_time(now)
+            if self._pending_match == ns and 0 <= now.nanoseconds - ns <= _MAX_AGE_NS:
+                self._try_match(now)
+            self._on_timer()
 
     def _odom_pose(self, now):
+        self._pending_epoch = None
         try:
             tf = self.tf_buffer.lookup_transform("odom", "base_footprint", rclpy.time.Time(),
                                                  timeout=Duration(seconds=0 if self._wheel_odom else 0.02))
@@ -173,16 +188,20 @@ class RelocalizerNode(Node):
         if len(publishers) != 1 or not 0 <= (now - stamp).nanoseconds <= _MAX_AGE_NS:
             return None
         # Match the exact TF sample, never the last tag delivered by DDS.
-        epochs = {epoch for ns, epoch in self._epochs if ns == stamp.nanoseconds}
+        sources = {source for ns, source in self._epochs if ns == stamp.nanoseconds}
         gid = bytes(publishers[0].endpoint_gid)
-        if not epochs and self._wheel_sample is not None:
-            # A tag can lag its TF. Skip this tick without declaring a restart.
-            (last_gid, _), verified, _ = self._wheel_sample
-            if gid == last_gid and 0 <= (now - verified).nanoseconds <= _MAX_AGE_NS:
-                return _WAIT_FOR_EPOCH
-        if len(epochs) != 1:
+        if not sources:
+            if self._wheel_sample is not None and self._status == "CONVERGED":
+                (last_gid, _), verified, _ = self._wheel_sample
+                if gid != last_gid or not 0 <= (now - verified).nanoseconds <= _MAX_AGE_NS:
+                    return None
+            self._pending_epoch = stamp.nanoseconds
+            return _WAIT_FOR_EPOCH
+        if len(sources) != 1:
             return None
-        source = (gid, epochs.pop())
+        source = sources.pop()
+        if source[0] != gid:  # Also enforce this before the very first ICP fit.
+            return None
         if self._wheel_sample is not None:
             (old_gid, old_epoch), old_stamp, last_pose = self._wheel_sample
             # Discovery and TF are independent. Neither can advance the origin alone.
@@ -226,18 +245,24 @@ class RelocalizerNode(Node):
         if len(self._frames) > self.n_frames:
             self._frames.pop(0)
 
-        if len(self._frames) < self.n_frames:
-            return
+        if len(self._frames) >= self.n_frames:
+            self._try_match(now)
+
+    def _try_match(self, now):
         elapsed = (now - self._last_check).nanoseconds * 1e-9
         if self._t_map_odom is not None and self._recovery_seed is None and 0 <= elapsed < self.recheck_period:
             return
         t_odom_base = self._odom_pose(now)
         if t_odom_base is _WAIT_FOR_EPOCH:
+            self._pending_match = self._pending_epoch
             return
+        self._pending_match = None
         self._last_check = now
         if t_odom_base is None or not self._frames:
             if self._t_map_odom is not None:
                 self._set_status("FAILED")
+            elif self._wheel_odom:
+                self._frames.clear()
             return
 
         anchor = self._recovery_seed if self._recovery_seed is not None else self._t_map_odom
@@ -274,7 +299,7 @@ class RelocalizerNode(Node):
 
     def _set_status(self, status: str) -> None:
         if status == "FAILED" and self._wheel_odom:
-            self._candidate = None
+            self._pending_match = self._candidate = None
             self._frames.clear()
         self._status = status
         self.status_pub.publish(String(data=status))

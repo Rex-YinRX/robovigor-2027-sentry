@@ -117,6 +117,10 @@ class ChassisBridgeNode(Node):
         self._cb_group = ReentrantCallbackGroup()
 
         self._referee_pub = self.create_publisher(RefereeState, "/referee/state", 10)
+        if self.publish_odom_tf:
+            # Humble has no Publisher.get_gid(). Exclude endpoints visible before creation.
+            self._prior_odom_gids = self._odom_gids()
+            self._odom_gid = None
         self._odom_pub = self.create_publisher(Odometry, "/chassis/odom", 10)
         self._joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self._tf_broadcaster = TransformBroadcaster(self) if self.publish_odom_tf else None
@@ -263,6 +267,10 @@ class ChassisBridgeNode(Node):
                 except ValueError as exc:
                     self.get_logger().warn(f"Invalid 0x0103 length: {exc}")
 
+    def _odom_gids(self):
+        return {bytes(info.endpoint_gid) for info in self.get_publishers_info_by_topic("/chassis/odom")
+                if info.node_name == self.get_name() and info.node_namespace == self.get_namespace()}
+
     def _publish_odom_and_joint(self, p: ChassisOdomPayload) -> None:
         now = self.get_clock().now()
         now_stamp = now.to_msg()
@@ -300,8 +308,13 @@ class ChassisBridgeNode(Node):
         self._odom_pub.publish(odom)
 
         if self._tf_broadcaster is not None:
-            # Humble rclpy does not expose the publisher GID on a received TF.
-            self._epoch_pub.publish(UInt64MultiArray(data=[now.nanoseconds, self._odom_epoch]))
+            if self._odom_gid is None:
+                gids = self._odom_gids() - self._prior_odom_gids
+                if len(gids) != 1:
+                    return  # Retry discovery on the next frame; never tag an ambiguous TF.
+                self._odom_gid = gids.pop()
+            self._epoch_pub.publish(UInt64MultiArray(
+                data=[now.nanoseconds, self._odom_epoch, *self._odom_gid]))
             tf_msg = TransformStamped()
             tf_msg.header = odom.header
             tf_msg.child_frame_id = "base_footprint"

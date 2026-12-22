@@ -89,7 +89,7 @@ def test_missing_cloud_and_clock_reset(node):
 
 
 @pytest.fixture
-def wheel(node, monkeypatch):
+def wheel_input(node, monkeypatch):
     # Advance simulated time independently of CPU time spent in ICP.
     clock = Mock()
     now = node.get_clock().now()
@@ -111,7 +111,7 @@ def wheel(node, monkeypatch):
 
     def tag(epoch):
         stamp = rclpy.time.Time.from_msg(tf.header.stamp)
-        node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, epoch]))
+        node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, epoch, epoch]))
 
     def sample(x, epoch=None):
         tf.header.stamp = node.get_clock().now().to_msg()
@@ -119,11 +119,78 @@ def wheel(node, monkeypatch):
         tag(epoch if epoch is not None else publishers[0].endpoint_gid[0])
         node._on_timer()
 
-    tf.header.stamp = node.get_clock().now().to_msg()
-    tag(1)
+    return publishers, sample
+
+
+@pytest.fixture
+def wheel(node, wheel_input):
+    publishers, sample = wheel_input
+    sample(0.0)
     scan = converge(node)
     sample(0.5)
     return publishers, sample, scan - [0.5, 0.0]
+
+
+@pytest.mark.parametrize("gid,epoch", [(1, 2), (2, 1)])
+def test_no_mixed_initial_source(node, wheel_input, gid, epoch):
+    publishers, sample = wheel_input
+    publishers[0].endpoint_gid = [gid]
+    sample(0.0, epoch=epoch)
+    scan = (node.tree.data[::50] - node.init_guess[:2, 2]) @ node.init_guess[:2, :2]
+    feed(node, scan)
+    node._on_timer()
+    assert node._wheel_sample is None and node._status == "INIT" and not node._frames
+    node.tf_pub.sendTransform.assert_not_called()
+    publishers[0].endpoint_gid = [2]
+    sample(0.0, epoch=2)
+    converge(node)
+    assert node._wheel_sample[0] == (bytes([2]), 2)
+
+
+def test_epoch_always_after_timer(node, wheel):
+    tf = node.tf_buffer.lookup_transform.return_value
+    clock = node.get_clock()
+    clock.now.side_effect = None
+    start = node._wheel_sample[1]
+    for i in range(1, 13):
+        stamp = start + Duration(nanoseconds=i * 100_000_000)
+        tf.header.stamp = stamp.to_msg()
+        clock.now.return_value = stamp
+        node._on_timer()
+        assert node.tf_pub.sendTransform.call_count == 1 + i
+        clock.now.return_value = stamp + Duration(nanoseconds=15_000_000)
+        node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, 1, 1]))
+        assert node._status == "CONVERGED"
+        assert node._wheel_sample[1] == stamp
+        assert node.tf_pub.sendTransform.call_count == 2 + i
+
+
+def test_timer_only_retry_does_not_recheck_cached_clouds(node, wheel):
+    node._last_check -= Duration(seconds=6)
+    last = node._last_check
+    stamp = node.get_clock().now()
+    node.tf_buffer.lookup_transform.return_value.header.stamp = stamp.to_msg()
+    node._on_timer()
+    node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, 1, 1]))
+    assert node._last_check == last
+    node._last_check -= Duration(seconds=5)
+    node._on_timer()
+    assert node._status == "FAILED"
+
+
+def test_late_initial_tag_retries_pending_icp(node, wheel_input):
+    tf = node.tf_buffer.lookup_transform.return_value
+    stamp = node.get_clock().now()
+    tf.header.stamp = stamp.to_msg()
+    scan = (node.tree.data[::50] - node.init_guess[:2, 2]) @ node.init_guess[:2, :2]
+    feed(node, scan)
+    for data in ([stamp.nanoseconds, 1], [stamp.nanoseconds, 1, 256],
+                 [stamp.nanoseconds - 1, 1, 1]):
+        node._on_epoch(loc.UInt64MultiArray(data=data))
+    assert node._wheel_sample is None
+    node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, 1, 1]))
+    assert node._status == "CONVERGED"
+    node.tf_pub.sendTransform.assert_called_once()
 
 
 def test_wheel_restart_requires_two_new_matches(node, wheel):
@@ -191,8 +258,7 @@ def test_missing_epoch_never_reuses_last_tag(node, wheel):
     assert node._wheel_sample is previous and node.tf_pub.sendTransform.call_count == 2
     assert node._status == "CONVERGED"
     stamp = rclpy.time.Time.from_msg(tf.header.stamp)
-    node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, 1]))
-    node._on_timer()
+    node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, 1, 1]))
     assert node._status == "CONVERGED" and node.tf_pub.sendTransform.call_count == 3
 
 
