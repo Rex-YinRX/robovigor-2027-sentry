@@ -81,6 +81,17 @@ def _icp_2d(src: np.ndarray, tree: cKDTree, init_mat: np.ndarray) -> Tuple[np.nd
     return cur, rmse, inlier
 
 
+def _fusion_pair_ns():
+    from ament_index_python.packages import get_package_share_directory
+
+    path = Path(get_package_share_directory("sentry_perception")) / "config/perception_filter.yaml"
+    params = yaml.safe_load(path.read_text(encoding="utf-8"))["cloud_fusion_node"]["ros__parameters"]
+    gap = float(params["max_pair_dt"])
+    if not 0 <= gap < _MAX_AGE_NS * 1e-9:
+        raise ValueError("max_pair_dt must be non-negative and shorter than the cloud timeout")
+    return math.ceil(gap * 1e9)
+
+
 class RelocalizerNode(Node):
     """开局 2D ICP 重定位基线节点。"""
 
@@ -127,6 +138,7 @@ class RelocalizerNode(Node):
         self._epochs = deque(maxlen=32)
         self._pending_epoch = self._pending_match = None
         if self._wheel_odom:
+            self._pair_ns = _fusion_pair_ns()
             self.create_subscription(UInt64MultiArray, "/chassis/odom_epoch", self._on_epoch, 10)
         self._wheel_sample = None  # (publisher GID, bridge epoch), stamp, trusted map pose
         self._trusted_stamp = None
@@ -260,9 +272,12 @@ class RelocalizerNode(Node):
             self._frames.clear()
         if self._recovery_seed is not None:
             stamp = rclpy.time.Time.from_msg(msg.header.stamp)
-            if stamp <= self._cloud_stamp or not 0 <= (now - stamp).nanoseconds <= _MAX_AGE_NS:
+            # Fusion stamps the newest input. Even the oldest input must be
+            # newer than the restart or the previous accepted cloud (across batches).
+            gap_ns = (stamp - self._cloud_stamp).nanoseconds
+            if gap_ns <= self._pair_ns or not 0 <= (now - stamp).nanoseconds <= _MAX_AGE_NS:
                 return
-            if (stamp - self._cloud_stamp).nanoseconds > _MAX_AGE_NS:
+            if gap_ns > _MAX_AGE_NS:
                 self._frames.clear()
                 self._candidate = None
         pts = np.array(

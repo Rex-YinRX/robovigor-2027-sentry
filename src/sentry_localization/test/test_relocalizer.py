@@ -33,9 +33,22 @@ def node():
 def feed(node, xy):
     pts = np.column_stack([xy, np.full(len(xy), 0.2)])
     for _ in range(node.n_frames):
+        if node._recovery_seed is not None:
+            advance_wheel(node, 100_000_000)
         header = Header(frame_id="base_footprint", stamp=node.get_clock().now().to_msg())
         msg = create_cloud_xyz32(header, pts.tolist())
         node._on_cloud(msg)
+
+
+def advance_wheel(node, ns):
+    clock = node.get_clock()
+    now = clock.now()
+    clock.now.side_effect = None
+    clock.now.return_value = now + Duration(nanoseconds=ns)
+    stamp = clock.now()
+    node.tf_buffer.lookup_transform.return_value.header.stamp = stamp.to_msg()
+    gid = node.get_publishers_info_by_topic("/chassis/odom")[0].endpoint_gid[0]
+    node._on_epoch(loc.UInt64MultiArray(data=[stamp.nanoseconds, gid, gid]))
 
 
 def converge(node):
@@ -102,6 +115,7 @@ def wheel_input(node, monkeypatch):
     clock.now.side_effect = tick
     monkeypatch.setattr(node, "get_clock", lambda: clock)
     node._wheel_odom = True
+    node._pair_ns = loc._fusion_pair_ns()
     node.tf_buffer = Mock()
     tf = TransformStamped()
     tf.transform.rotation.w = 1.0
@@ -235,14 +249,37 @@ def test_unverified_restart_does_not_extend_window(node, wheel, second, expected
         publishers[0].endpoint_gid = [gid]
         sample(0.0)
         assert node._status == "FAILED" and node._trusted_stamp == start
-    for _ in range(2 * node.n_frames):
-        clock.now.return_value += Duration(nanoseconds=10_000_000)
-        header = Header(frame_id="base_footprint", stamp=clock.now().to_msg())
-        pts = np.column_stack([scan, np.full(len(scan), 0.2)])
-        node._on_cloud(create_cloud_xyz32(header, pts.tolist()))
+    feed(node, scan)
+    feed(node, scan)
     node._on_timer()
     assert node._status == expected
     assert node.tf_pub.sendTransform.call_count == (3 if expected == "CONVERGED" else 2)
+
+
+def test_fusion_window_includes_restart_and_batch_boundary(node, wheel):
+    publishers, sample, scan = wheel
+    publishers[0].endpoint_gid = [2]
+    sample(0.0)
+    clock = node.get_clock()
+    clock.now.side_effect = None
+    clock.now.return_value = node._cloud_stamp
+    points = np.column_stack([scan, np.full(len(scan), 0.2)]).tolist()
+
+    def cloud(delta_ns):
+        advance_wheel(node, delta_ns)
+        header = Header(frame_id="base_footprint", stamp=clock.now().to_msg())
+        node._on_cloud(create_cloud_xyz32(header, points))
+
+    for batch in range(2):
+        cloud(node._pair_ns)  # oldest input can still equal the boundary
+        assert not node._frames and node._status == "FAILED"
+        cloud(1)
+        assert len(node._frames) == 1
+        cloud(node._pair_ns // 2)
+        assert len(node._frames) == 1
+        for _ in range(node.n_frames - 1):
+            cloud(100_000_000)
+        assert node._status == ("FAILED" if batch == 0 else "CONVERGED")
 
 
 def test_wheel_restart_requires_two_new_matches(node, wheel):
