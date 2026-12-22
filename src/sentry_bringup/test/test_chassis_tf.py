@@ -65,3 +65,37 @@ def test_standalone_preserves_yaml(tmp_path):
     context = LaunchContext()
     context.launch_configurations["params_file"] = str(path)
     assert bridge_parameters(context)["publish_odom_tf"] is True
+
+
+@pytest.mark.parametrize("lio,sim,wheel,expected", [
+    ("false", "false", None, False),  # standalone external TF
+    ("false", "false", "true", True),
+    ("false", "true", "true", False),
+    ("true", "false", "true", False),
+])
+def test_localization_source(lio, sim, wheel, expected):
+    context = LaunchContext()
+    context.launch_configurations.update(use_point_lio=lio, use_sim_time=sim)
+    if wheel is not None:
+        context.launch_configurations["wheel_odom"] = wheel
+    launch = load_launch("sentry_localization", "localization.launch.py")
+    for action in launch["generate_launch_description"]().entities:
+        if isinstance(action, DeclareLaunchArgument):
+            action.execute(context)
+    with patch.dict(launch["_start"].__globals__, Node=lambda **kw: kw,
+                    get_package_share_directory=lambda pkg: str(SRC / pkg)):
+        loc = launch["_start"](context)[0]
+    assert loc["parameters"][-1]["wheel_odom"] is expected
+
+
+@pytest.mark.parametrize("sim", ["true", "false"])
+def test_mppi_odom_remaps(sim):
+    context = LaunchContext()
+    context.launch_configurations.update(use_sim_time=sim, robot_color="red")
+    launch = load_launch("sentry_navigation", "navigation.launch.py")
+    with patch.dict(launch["_nodes"].__globals__, Node=lambda **kw: kw,
+                    get_package_share_directory=lambda pkg: str(SRC / pkg)):
+        nodes = {n["executable"]: n for n in launch["_nodes"](context)}
+    for name in ("controller_server", "bt_navigator"):
+        assert (("/chassis/odom", "/odom") in nodes[name]["remappings"]) == (sim == "true")
+    assert ("cmd_vel", "cmd_vel_nav_raw") in nodes["controller_server"]["remappings"]

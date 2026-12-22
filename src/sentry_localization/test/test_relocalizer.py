@@ -89,6 +89,16 @@ def test_large_correction_rejected_even_with_good_fit(node, monkeypatch):
     node.tf_pub.sendTransform.assert_called_once()
 
 
+def test_rewind_after_last_icp_resets_state(node):
+    converge(node)
+    checked = node._last_check
+    node._check_time(checked + Duration(seconds=4))
+    node._check_time(checked + Duration(seconds=3))
+    assert node._status == "INIT" and node._t_map_odom is None
+    assert not node._frames
+    node.tf_pub.sendTransform.assert_called_once()
+
+
 def test_missing_cloud_and_clock_reset(node):
     converge(node)
     node._last_check -= Duration(seconds=11)

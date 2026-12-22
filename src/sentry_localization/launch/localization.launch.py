@@ -21,11 +21,12 @@ def _start(context):
     color = LaunchConfiguration('robot_color').perform(context)
     use_lio = IfCondition(LaunchConfiguration('use_point_lio')).evaluate(context)
     simulation = IfCondition(LaunchConfiguration('use_sim_time')).evaluate(context)
+    wheel = IfCondition(LaunchConfiguration('wheel_odom')).evaluate(context)
     actions = [Node(package='sentry_localization', executable='relocalizer_node', name='relocalizer_node',
                     output='screen',
                     parameters=[str(share / 'config/icp_relocalization.yaml'),
                                 {'use_sim_time': use_sim, 'robot_color': color,
-                                  'wheel_odom': not use_lio and not simulation}])]
+                                  'wheel_odom': wheel and not use_lio and not simulation}])]
     if use_lio:
         try:
             get_package_share_directory('point_lio')
@@ -43,6 +44,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('use_point_lio', default_value='true'),
+        DeclareLaunchArgument('wheel_odom', default_value='false',
+                              description='Check chassis bridge epochs for real wheel TF without Point-LIO'),
         DeclareLaunchArgument('robot_color', default_value='red'),
         OpaqueFunction(function=_start),
     ])

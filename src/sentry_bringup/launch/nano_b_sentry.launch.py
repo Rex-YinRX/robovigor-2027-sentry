@@ -77,6 +77,7 @@ def generate_launch_description() -> LaunchDescription:
                 launch_arguments={
                     "use_sim_time": "false",
                     "use_point_lio": LaunchConfiguration("use_point_lio"),
+                    "wheel_odom": "true",  # Used only when the chassis bridge owns odom TF.
                     "robot_color": LaunchConfiguration("robot_color"),
                 }.items(),
             ),

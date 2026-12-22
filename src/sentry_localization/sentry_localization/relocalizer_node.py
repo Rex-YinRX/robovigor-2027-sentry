@@ -24,6 +24,7 @@ from typing import Tuple
 from geometry_msgs.msg import TransformStamped
 import numpy as np
 import rclpy
+from rclpy.clock import JumpThreshold
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -146,15 +147,26 @@ class RelocalizerNode(Node):
         self._cloud_stamp = None
         self._frames = []
         self._t_map_odom = None
-        self._last_check = self.get_clock().now()
+        self._last_check = self._last_seen = self.get_clock().now()
+        self._clock_rewound = False
+        self._jump_handle = self.get_clock().create_jump_callback(
+            JumpThreshold(min_forward=None, min_backward=Duration(nanoseconds=-1), on_clock_change=False),
+            post_callback=self._on_rewind)
         self._status = "INIT"
         qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=2)
         self.create_subscription(PointCloud2, str(self.get_parameter("cloud_topic").value), self._on_cloud, qos)
         self.create_timer(0.1, self._on_timer)
 
+    def _on_rewind(self, _jump):
+        # The clock may catch up before the next cloud or timer callback.
+        self._clock_rewound = True
+
     def _check_time(self, now) -> None:
         elapsed = (now - self._last_check).nanoseconds * 1e-9
-        if elapsed < 0:
+        previous, self._last_seen = self._last_seen, now
+        if self._clock_rewound or now < previous or elapsed < 0:
+            self._clock_rewound = False
+            self._cloud_stamp = None
             self._frames.clear()
             self._last_check = now
             self._epochs.clear()
