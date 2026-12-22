@@ -21,7 +21,7 @@ import time
 from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -115,6 +115,8 @@ class ChassisBridgeNode(Node):
         self._last_odom_mono: float | None = None
 
         self._cb_group = ReentrantCallbackGroup()
+        # Serialize the full RX path (read, parse, integrate, publish), not the watchdog.
+        self._rx_group = MutuallyExclusiveCallbackGroup()
 
         self._referee_pub = self.create_publisher(RefereeState, "/referee/state", 10)
         if self.publish_odom_tf:
@@ -138,7 +140,7 @@ class ChassisBridgeNode(Node):
 
         self._connect_serial()
         self.create_timer(self.reconnect_interval_sec, self._on_reconnect, callback_group=self._cb_group)
-        self.create_timer(1.0 / max(self.rx_poll_hz, 50.0), self._on_rx_poll, callback_group=self._cb_group)
+        self.create_timer(1.0 / max(self.rx_poll_hz, 50.0), self._on_rx_poll, callback_group=self._rx_group)
         self.create_timer(0.020, self._on_watchdog, callback_group=self._cb_group)
 
         self.get_logger().info(
@@ -318,8 +320,8 @@ class ChassisBridgeNode(Node):
             tf_msg = TransformStamped()
             tf_msg.header = odom.header
             tf_msg.child_frame_id = "base_footprint"
-            tf_msg.transform.translation.x = self._odom_x
-            tf_msg.transform.translation.y = self._odom_y
+            tf_msg.transform.translation.x = odom.pose.pose.position.x
+            tf_msg.transform.translation.y = odom.pose.pose.position.y
             tf_msg.transform.rotation = odom.pose.pose.orientation
             self._tf_broadcaster.sendTransform(tf_msg)
 

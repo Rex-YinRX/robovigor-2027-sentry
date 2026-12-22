@@ -193,6 +193,58 @@ def test_late_initial_tag_retries_pending_icp(node, wheel_input):
     node.tf_pub.sendTransform.assert_called_once()
 
 
+def test_next_tf_overtakes_pending_tag(node, wheel_input):
+    node.tf_buffer = loc.Buffer()
+    clock = node.get_clock()
+    start = clock.now()
+    clock.now.side_effect = None
+
+    def put(i):
+        stamp = start + Duration(nanoseconds=50_000_000 * i)
+        clock.now.return_value = stamp
+        tf = TransformStamped()
+        tf.header = Header(frame_id="odom", stamp=stamp.to_msg())
+        tf.child_frame_id = "base_footprint"
+        tf.transform.rotation.w = 1.0
+        tf.transform.translation.x = 0.01 * i
+        node.tf_buffer.set_transform(tf, "test")
+        return stamp
+
+    pending = put(0)
+    scan = (node.tree.data[::50] - node.init_guess[:2, 2]) @ node.init_guess[:2, :2]
+    feed(node, scan)
+    for i in range(1, 21):
+        newer = put(i)
+        node._on_epoch(loc.UInt64MultiArray(data=[pending.nanoseconds, 1, 1]))
+        assert node._status == "CONVERGED"
+        assert node._wheel_sample[1] == pending
+        assert node.tf_pub.sendTransform.call_count == i
+        node._on_timer()  # wait for the newer sample's tag
+        pending = newer
+    np.testing.assert_allclose(node._t_map_odom, node.init_guess, atol=1e-4)
+
+
+@pytest.mark.parametrize("second,expected", [(8, "CONVERGED"), (12, "FAILED")])
+def test_unverified_restart_does_not_extend_window(node, wheel, second, expected):
+    publishers, sample, scan = wheel
+    clock = node.get_clock()
+    clock.now.side_effect = None
+    start = node._wheel_sample[1]
+    for gid, seconds in [(2, 6), (3, second)]:
+        clock.now.return_value = start + Duration(seconds=seconds)
+        publishers[0].endpoint_gid = [gid]
+        sample(0.0)
+        assert node._status == "FAILED" and node._trusted_stamp == start
+    for _ in range(2 * node.n_frames):
+        clock.now.return_value += Duration(nanoseconds=10_000_000)
+        header = Header(frame_id="base_footprint", stamp=clock.now().to_msg())
+        pts = np.column_stack([scan, np.full(len(scan), 0.2)])
+        node._on_cloud(create_cloud_xyz32(header, pts.tolist()))
+    node._on_timer()
+    assert node._status == expected
+    assert node.tf_pub.sendTransform.call_count == (3 if expected == "CONVERGED" else 2)
+
+
 def test_wheel_restart_requires_two_new_matches(node, wheel):
     publishers, sample, scan = wheel
     publishers[0].endpoint_gid = [2]
