@@ -21,13 +21,13 @@ import time
 from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 import serial
 from serial import SerialException
-from std_msgs.msg import UInt8
+from std_msgs.msg import UInt8, UInt64MultiArray
 from tf2_ros import TransformBroadcaster
 
 from rv_interfaces.msg import RefereeState
@@ -115,11 +115,21 @@ class ChassisBridgeNode(Node):
         self._last_odom_mono: float | None = None
 
         self._cb_group = ReentrantCallbackGroup()
+        # Serialize the full RX path (read, parse, integrate, publish), not the watchdog.
+        self._rx_group = MutuallyExclusiveCallbackGroup()
 
         self._referee_pub = self.create_publisher(RefereeState, "/referee/state", 10)
+        if self.publish_odom_tf:
+            # Humble has no Publisher.get_gid(). Exclude endpoints visible before creation.
+            self._prior_odom_gids = self._odom_gids()
+            self._odom_gid = None
         self._odom_pub = self.create_publisher(Odometry, "/chassis/odom", 10)
         self._joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self._tf_broadcaster = TransformBroadcaster(self) if self.publish_odom_tf else None
+
+        if self.publish_odom_tf:
+            self._odom_epoch = time.monotonic_ns()
+            self._epoch_pub = self.create_publisher(UInt64MultiArray, "/chassis/odom_epoch", 10)
 
         self._cmd_vel_sub = self.create_subscription(
             Twist, "/cmd_vel", self._on_cmd_vel, 10, callback_group=self._cb_group
@@ -130,7 +140,7 @@ class ChassisBridgeNode(Node):
 
         self._connect_serial()
         self.create_timer(self.reconnect_interval_sec, self._on_reconnect, callback_group=self._cb_group)
-        self.create_timer(1.0 / max(self.rx_poll_hz, 50.0), self._on_rx_poll, callback_group=self._cb_group)
+        self.create_timer(1.0 / max(self.rx_poll_hz, 50.0), self._on_rx_poll, callback_group=self._rx_group)
         self.create_timer(0.020, self._on_watchdog, callback_group=self._cb_group)
 
         self.get_logger().info(
@@ -259,8 +269,13 @@ class ChassisBridgeNode(Node):
                 except ValueError as exc:
                     self.get_logger().warn(f"Invalid 0x0103 length: {exc}")
 
+    def _odom_gids(self):
+        return {bytes(info.endpoint_gid) for info in self.get_publishers_info_by_topic("/chassis/odom")
+                if info.node_name == self.get_name() and info.node_namespace == self.get_namespace()}
+
     def _publish_odom_and_joint(self, p: ChassisOdomPayload) -> None:
-        now_stamp = self.get_clock().now().to_msg()
+        now = self.get_clock().now()
+        now_stamp = now.to_msg()
         now_mono = time.monotonic()
         dt = 0.0 if self._last_odom_mono is None else min(0.1, max(0.0, now_mono - self._last_odom_mono))
         self._last_odom_mono = now_mono
@@ -295,11 +310,18 @@ class ChassisBridgeNode(Node):
         self._odom_pub.publish(odom)
 
         if self._tf_broadcaster is not None:
+            if self._odom_gid is None:
+                gids = self._odom_gids() - self._prior_odom_gids
+                if len(gids) != 1:
+                    return  # Retry discovery on the next frame; never tag an ambiguous TF.
+                self._odom_gid = gids.pop()
+            self._epoch_pub.publish(UInt64MultiArray(
+                data=[now.nanoseconds, self._odom_epoch, *self._odom_gid]))
             tf_msg = TransformStamped()
             tf_msg.header = odom.header
             tf_msg.child_frame_id = "base_footprint"
-            tf_msg.transform.translation.x = self._odom_x
-            tf_msg.transform.translation.y = self._odom_y
+            tf_msg.transform.translation.x = odom.pose.pose.position.x
+            tf_msg.transform.translation.y = odom.pose.pose.position.y
             tf_msg.transform.rotation = odom.pose.pose.orientation
             self._tf_broadcaster.sendTransform(tf_msg)
 
