@@ -1,9 +1,10 @@
 """Offline hot-plug tests using the real capture thread and a fake gxipy."""
 from pathlib import Path
 import sys
+from threading import Event
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -157,3 +158,72 @@ class ReconnectTests(unittest.TestCase):
             frame, _ = self.driver.get_frame()
             self.assertTrue((frame == cycle).all())
         self.assertEqual(self.manager.open_device_by_sn.call_count, 21)
+
+    def test_restart_after_stop_timeout(self):
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def blocked_read(timeout):
+            entered.set()
+            release.wait(8)
+
+        first = self.devices["A"] = camera(1)
+        first.data_stream[0].get_image.side_effect = blocked_read
+        self.driver.start()
+        worker = self.driver._thread
+        self.assertTrue(entered.wait(2))
+        self.driver.stop()
+        self.assertTrue(worker.is_alive())
+        with self.assertRaises(RuntimeError):
+            self.driver.start()
+        self.assertIs(self.driver._thread, worker)
+        self.assertTrue(self.driver._stop.is_set())
+        release.set()
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        first.close_device.assert_called_once()
+        self.devices["A"] = camera(2)
+        self.driver.start()
+        self.wait_for(lambda: self.driver.get_frame()[0] is not None)
+
+    def test_offline_and_runtime_settings_survive_reconnect(self):
+        first = self.devices["A"] = camera(1)
+        first.BalanceRatioSelector.is_implemented.return_value = True
+        self.driver.set_exposure(1600)
+        self.driver.set_gain(7)
+        self.driver.set_white_balance(1.2, 1.1, 1.4)
+        self.driver.start()
+        self.wait_for(lambda: self.driver.state == "streaming")
+        first.ExposureTime.set.assert_called_once_with(1600)
+        first.Gain.set.assert_called_once_with(7)
+        self.assertEqual(first.BalanceRatio.set.call_args_list, [call(1.2), call(1.1), call(1.4)])
+
+        self.driver.set_exposure(1800)
+        self.driver.set_gain(8)
+        self.driver.set_white_balance(1.5, 1.0, 1.6)
+        first.ExposureTime.set.assert_called_with(1800)
+        first.Gain.set.assert_called_with(8)
+        first.BalanceRatio.set.assert_has_calls([call(1.5), call(1.0), call(1.6)])
+        second = self.devices["A"] = camera(2)
+        second.BalanceRatioSelector.is_implemented.return_value = True
+        first.data_stream[0].get_image.side_effect = OSError("unplugged")
+        self.wait_for(lambda: self.driver.reconnect_count == 1)
+        second.ExposureTime.set.assert_called_once_with(1800)
+        second.Gain.set.assert_called_once_with(8)
+        self.assertEqual(second.BalanceRatio.set.call_args_list, [call(1.5), call(1.0), call(1.6)])
+
+    def test_failed_write_does_not_replace_reconnect_settings(self):
+        cam = self.devices["A"] = camera(1)
+        cam.BalanceRatioSelector.is_implemented.return_value = True
+        self.driver.start()
+        self.wait_for(lambda: self.driver.state == "streaming")
+        previous = self.driver.exposure_us, self.driver.gain_db, self.driver.wb_rgb
+        for feature, setter, args in (
+            (cam.ExposureTime, self.driver.set_exposure, (1700,)),
+            (cam.Gain, self.driver.set_gain, (6,)),
+            (cam.BalanceRatio, self.driver.set_white_balance, (1.5, 1.1, 1.3)),
+        ):
+            feature.set.side_effect = RuntimeError("rejected")
+            with self.assertRaises(RuntimeError):
+                setter(*args)
+        self.assertEqual((self.driver.exposure_us, self.driver.gain_db, self.driver.wb_rgb), previous)

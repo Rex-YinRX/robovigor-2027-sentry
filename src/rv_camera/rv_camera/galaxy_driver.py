@@ -97,6 +97,7 @@ class GalaxyCameraDriver:
         self._bayer_cvt_code: int = cv2.COLOR_BayerBG2BGR
         self._uint16_shift: Optional[int] = None
         self._lock = threading.Lock()
+        self._settings_lock = threading.RLock()
         self._latest_frame: Optional[np.ndarray] = None
         self._latest_ts: float = 0.0
         self._consumed: bool = True
@@ -164,9 +165,11 @@ class GalaxyCameraDriver:
         if self._cam.BalanceWhiteAuto.is_implemented():
             self._cam.BalanceWhiteAuto.set(gx.GxAutoEntry.OFF)
 
-        self.set_exposure(self.exposure_us)
-        self.set_gain(self.gain_db)
-        self.set_white_balance(*self.wb_rgb)
+        # 读取重连配置和应用设置期间，避免并发更新被旧值覆盖。
+        with self._settings_lock:
+            self.set_exposure(self.exposure_us)
+            self.set_gain(self.gain_db)
+            self.set_white_balance(*self.wb_rgb)
         self._bayer_cvt_code = self._resolve_bayer_cvt_code()
         self._uint16_shift = self._resolve_uint16_shift()
 
@@ -227,7 +230,10 @@ class GalaxyCameraDriver:
             return default_code
 
     def start(self) -> None:
+        """正常运行时重复启动无效，停止超时后需等旧线程退出再重试。"""
         if self._thread is not None and self._thread.is_alive():
+            if self._stop.is_set():
+                raise RuntimeError("Galaxy 采集线程正在退出，请等待设备释放后重试 start()")
             return
         self._load_sdk()  # 缺少 SDK 属于部署错误，仍在调用线程直接报错。
         self._stop.clear()
@@ -249,7 +255,8 @@ class GalaxyCameraDriver:
             self._latest_frame = None
             self._latest_ts = 0.0
             self._consumed = True
-        cam, self._cam = self._cam, None
+        with self._settings_lock:
+            cam, self._cam = self._cam, None
         if cam is not None:
             try:
                 cam.stream_off()
@@ -368,22 +375,27 @@ class GalaxyCameraDriver:
             self._consumed = True
             return self._latest_frame, self._latest_ts
 
+    # 离线时保存目标值，在线写入抛异常时保留原配置。
     def set_exposure(self, exposure_us: float) -> None:
-        if self._cam is not None and self._cam.ExposureTime.is_implemented():
-            self._cam.ExposureTime.set(float(exposure_us))
+        value = float(exposure_us)
+        with self._settings_lock:
+            if self._cam is not None and self._cam.ExposureTime.is_implemented():
+                self._cam.ExposureTime.set(value)
+            self.exposure_us = value
 
     def set_gain(self, gain_db: float) -> None:
-        if self._cam is not None and self._cam.Gain.is_implemented():
-            self._cam.Gain.set(float(gain_db))
+        value = float(gain_db)
+        with self._settings_lock:
+            if self._cam is not None and self._cam.Gain.is_implemented():
+                self._cam.Gain.set(value)
+            self.gain_db = value
 
     def set_white_balance(self, r: float, g: float, b: float) -> None:
-        if self._cam is None or not self._cam.BalanceRatioSelector.is_implemented():
-            return
-        gx = self._gx
-        for entry, val in (
-            (gx.GxBalanceRatioSelectorEntry.RED, r),
-            (gx.GxBalanceRatioSelectorEntry.GREEN, g),
-            (gx.GxBalanceRatioSelectorEntry.BLUE, b),
-        ):
-            self._cam.BalanceRatioSelector.set(entry)
-            self._cam.BalanceRatio.set(max(1.0, min(float(val), 7.99)))
+        rgb = tuple(max(1.0, min(float(v), 7.99)) for v in (r, g, b))
+        with self._settings_lock:
+            if self._cam is not None and self._cam.BalanceRatioSelector.is_implemented():
+                selector = self._gx.GxBalanceRatioSelectorEntry
+                for entry, val in zip((selector.RED, selector.GREEN, selector.BLUE), rgb):
+                    self._cam.BalanceRatioSelector.set(entry)
+                    self._cam.BalanceRatio.set(val)
+            self.wb_rgb = rgb
