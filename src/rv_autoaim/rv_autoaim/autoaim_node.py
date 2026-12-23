@@ -444,6 +444,7 @@ class AutoaimNode(Node):
             from rv_camera.galaxy_driver import GalaxyCameraDriver
 
             self._camera_driver = GalaxyCameraDriver(
+                logger=self.get_logger(),
                 serial_number=str(self.get_parameter("camera.serial_number").value),
                 width=int(self.get_parameter("camera.width").value),
                 height=int(self.get_parameter("camera.height").value),
@@ -476,7 +477,7 @@ class AutoaimNode(Node):
             capture_mode = f"topic({image_raw_topic})"
 
         self.get_logger().info(
-            f"AutoaimNode ready | capture={capture_mode} | detector={self.detector.active_backend} | "
+            f"AutoaimNode process started | capture={capture_mode} | detector={self.detector.active_backend} | "
             f"tracker={self._tracker_type} | v0={self.projectile.bullet_speed_mps:.1f}m/s | "
             f"f={self._focal_length_px:.1f}px"
         )

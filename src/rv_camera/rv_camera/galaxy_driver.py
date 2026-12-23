@@ -81,14 +81,16 @@ class GalaxyCameraDriver:
         gain_db: float = 10.0,
         wb_rgb: Tuple[float, float, float] = (1.52, 1.0, 1.38),
         rotate_180: bool = False,
+        logger=_LOG,
     ) -> None:
+        self._logger = logger
         self.serial_number = serial_number.strip()
         self.width = int(width)
         self.height = int(height)
         self.fps = float(fps)
         self.exposure_us = float(exposure_us)
         self.gain_db = float(gain_db)
-        self.wb_rgb = wb_rgb
+        self.wb_rgb = tuple(wb_rgb)
         self.rotate_180 = bool(rotate_180)
 
         self._gx = None
@@ -128,8 +130,10 @@ class GalaxyCameraDriver:
         self._load_sdk()
         gx = self._gx
         self._device_manager = gx.DeviceManager()
+        if self._stop.is_set():
+            return False
         dev_num, dev_info_list = self._device_manager.update_device_list()
-        if dev_num == 0:
+        if self._stop.is_set() or dev_num == 0:
             return False
 
         sn = self.serial_number or dev_info_list[0].get("sn")
@@ -137,7 +141,12 @@ class GalaxyCameraDriver:
             return False
         self._cam = self._device_manager.open_device_by_sn(sn)
         try:
-            self._configure_camera()
+            # SDK 调用可能晚于 stop() 返回，取消后不再推进到下一阶段。
+            if not self._stop.is_set():
+                self._configure_camera()
+            if self._stop.is_set():
+                self._close_camera()
+                return False
             self._cam.stream_on()
         except Exception:
             self._close_camera()
@@ -245,7 +254,7 @@ class GalaxyCameraDriver:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
             if self._thread.is_alive():
-                _LOG.warning("Galaxy SDK 尚未退出，等待采集线程自行释放设备")
+                self._logger.warning("Galaxy SDK 尚未退出，等待采集线程自行释放设备")
                 return
         else:
             self._close_camera()  # 兼容只调用 open() 的场景
@@ -265,7 +274,7 @@ class GalaxyCameraDriver:
             try:
                 cam.close_device()
             except Exception as exc:
-                _LOG.warning("Galaxy 关闭设备失败: %s", exc)
+                self._logger.warning(f"Galaxy 关闭设备失败: {exc}")
         self._device_manager = None
 
     def _capture_loop(self) -> None:
@@ -280,6 +289,8 @@ class GalaxyCameraDriver:
                     self.state = "connecting"
                     try:
                         if not self.open():
+                            if self._stop.is_set():
+                                break
                             raise ConnectionError("未找到指定相机")
                         last_good = time.monotonic()
                         continue
@@ -291,6 +302,8 @@ class GalaxyCameraDriver:
                         error = "没有有效图像"
                     except Exception as exc:
                         valid, error = False, str(exc)
+                    if self._stop.is_set():
+                        break
                     if valid:
                         last_good = time.monotonic()
                         if self.state != "streaming":
@@ -300,7 +313,7 @@ class GalaxyCameraDriver:
                             was_online = True
                             delay = self._RETRY_DELAY
                             self.last_error = ""
-                            _LOG.info("Galaxy 相机 %s 已开始采集", self.serial_number)
+                            self._logger.info(f"Galaxy 相机 {self.serial_number} 已收到有效帧，采集就绪")
                         continue
                     if time.monotonic() - last_good < self._FRAME_TIMEOUT:
                         self._stop.wait(0.01)
@@ -310,7 +323,7 @@ class GalaxyCameraDriver:
                 self.state = "recovering"
                 self._close_camera()
                 if time.monotonic() >= next_warning:
-                    _LOG.warning("Galaxy 相机 %s 异常，准备重连: %s", self.serial_number, self.last_error)
+                    self._logger.warning(f"Galaxy 相机 {self.serial_number} 异常，准备重连: {self.last_error}")
                     next_warning = time.monotonic() + 5.0
                 self._stop.wait(delay)
                 delay = min(5.0, delay * 2)
@@ -395,7 +408,10 @@ class GalaxyCameraDriver:
         with self._settings_lock:
             if self._cam is not None and self._cam.BalanceRatioSelector.is_implemented():
                 selector = self._gx.GxBalanceRatioSelectorEntry
-                for entry, val in zip((selector.RED, selector.GREEN, selector.BLUE), rgb):
+                # SDK 分通道写入。保留每次成功写入的值，后续通道失败仍向调用方报错。
+                for i, entry in enumerate((selector.RED, selector.GREEN, selector.BLUE)):
                     self._cam.BalanceRatioSelector.set(entry)
-                    self._cam.BalanceRatio.set(val)
-            self.wb_rgb = rgb
+                    self._cam.BalanceRatio.set(rgb[i])
+                    self.wb_rgb = rgb[:i + 1] + self.wb_rgb[i + 1:]
+            else:
+                self.wb_rgb = rgb

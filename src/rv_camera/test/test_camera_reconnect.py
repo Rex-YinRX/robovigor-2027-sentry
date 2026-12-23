@@ -42,7 +42,8 @@ class ReconnectTests(unittest.TestCase):
         mock_sdk = patch.dict(sys.modules, gxipy=sdk)
         mock_sdk.start()
         self.addCleanup(mock_sdk.stop)
-        self.driver = GalaxyCameraDriver(rotate_180=True)
+        self.logger = Mock()
+        self.driver = GalaxyCameraDriver(rotate_180=True, logger=self.logger)
         self.driver._FRAME_TIMEOUT = 0.07
         self.driver._RETRY_DELAY = 0.01
         self.addCleanup(self.driver.stop)
@@ -92,6 +93,7 @@ class ReconnectTests(unittest.TestCase):
         frame, stamp = self.driver.get_frame()
         self.assertTrue((frame == 3).all())
         self.assertGreater(stamp, 0)
+        self.wait_for(lambda: self.logger.info.call_count == 2)
         second.ExposureTime.set.assert_called_once_with(self.driver.exposure_us)
         second.Gain.set.assert_called_once_with(self.driver.gain_db)
         self.driver.stop()
@@ -136,7 +138,11 @@ class ReconnectTests(unittest.TestCase):
         self.driver.start()
         self.assertIs(worker, self.driver._thread)
         self.wait_for(lambda: self.driver.frames_skipped > 0)
-        time.sleep(2 * self.driver._FRAME_TIMEOUT)
+        self.logger.info.assert_called_once()
+        deadline = time.monotonic() + self.driver._FRAME_TIMEOUT
+        self.wait_for(lambda: time.monotonic() >= deadline)
+        skipped = self.driver.frames_skipped
+        self.wait_for(lambda: self.driver.frames_skipped >= skipped + 2)
         self.assertEqual(self.driver.state, "streaming")
         cam.close_device.assert_not_called()
         self.driver.stop()
@@ -172,6 +178,7 @@ class ReconnectTests(unittest.TestCase):
         self.driver.start()
         worker = self.driver._thread
         self.assertTrue(entered.wait(2))
+        self.logger.info.assert_not_called()
         self.driver.stop()
         self.assertTrue(worker.is_alive())
         with self.assertRaises(RuntimeError):
@@ -227,3 +234,59 @@ class ReconnectTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 setter(*args)
         self.assertEqual((self.driver.exposure_us, self.driver.gain_db, self.driver.wb_rgb), previous)
+
+    def test_stop_cancels_pending_open(self):
+        for stage in ("enumerate", "open", "configure"):
+            with self.subTest(stage=stage):
+                cam = self.devices["A"] = camera(1)
+                entered, release = Event(), Event()
+
+                def pause(result):
+                    def blocked(*args):
+                        entered.set()
+                        release.wait(5)
+                        return result
+                    return blocked
+
+                devices = (1, [{"sn": "A"}])
+                self.manager.update_device_list.side_effect = pause(devices) if stage == "enumerate" else None
+                self.manager.update_device_list.return_value = devices
+                self.manager.open_device_by_sn.side_effect = pause(cam) if stage == "open" else None
+                self.manager.open_device_by_sn.return_value = cam
+                self.manager.reset_mock()
+                if stage == "configure":
+                    cam.Width.set.side_effect = pause(None)
+                self.driver.start()
+                worker = self.driver._thread
+                try:
+                    self.assertTrue(entered.wait(2))
+                    # Simulate a timed-out join without waiting two seconds per stage.
+                    with patch.object(worker, "join"):
+                        self.driver.stop()
+                finally:
+                    release.set()
+                    worker.join(2)
+                self.assertFalse(worker.is_alive())
+                cam.stream_on.assert_not_called()
+                if stage == "enumerate":
+                    self.manager.open_device_by_sn.assert_not_called()
+                else:
+                    cam.close_device.assert_called_once()
+                if stage == "open":
+                    cam.Width.set.assert_not_called()
+
+    def test_partial_white_balance_write_survives_reconnect(self):
+        first = self.devices["A"] = camera(1)
+        first.BalanceRatioSelector.is_implemented.return_value = True
+        self.driver.start()
+        self.wait_for(lambda: self.driver.state == "streaming")
+        old_blue = self.driver.wb_rgb[2]
+        first.BalanceRatio.set.side_effect = [None, None, RuntimeError("blue rejected")]
+        with self.assertRaisesRegex(RuntimeError, "blue rejected"):
+            self.driver.set_white_balance(1.8, 1.2, 1.6)
+        self.assertEqual(self.driver.wb_rgb, (1.8, 1.2, old_blue))
+        second = self.devices["A"] = camera(2)
+        second.BalanceRatioSelector.is_implemented.return_value = True
+        first.data_stream[0].get_image.side_effect = OSError("unplugged")
+        self.wait_for(lambda: self.driver.reconnect_count == 1)
+        self.assertEqual(second.BalanceRatio.set.call_args_list, [call(1.8), call(1.2), call(old_blue)])

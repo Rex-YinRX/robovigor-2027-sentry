@@ -54,6 +54,9 @@ def main() -> int:
 
     print(f"[CalibCapture] Saving {pattern} chessboard frames to {args.out}. Press 's' to save, 'q' to quit.")
     try:
+        # 无设备时也需要活动窗口接收退出按键。
+        if galaxy is not None:
+            cv2.namedWindow("RoboVigor Chessboard Capture")
         while True:
             if cap is not None:
                 ok, frame = cap.read()
@@ -64,7 +67,8 @@ def main() -> int:
             else:
                 frame, _ = galaxy.get_frame()
                 if frame is None:
-                    cv2.waitKey(5)
+                    if (cv2.waitKey(5) & 0xFF) in (ord("q"), 27):
+                        break
                     continue
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
