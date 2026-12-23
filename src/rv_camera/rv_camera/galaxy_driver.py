@@ -19,23 +19,27 @@ import cv2
 import numpy as np
 
 
+# 宽高均为偶数时，旋转 180° 使 Bayer 2×2 单元的对角位置互换。
+_ROTATED_BAYER_CODE = {
+    cv2.COLOR_BayerBG2BGR: cv2.COLOR_BayerRG2BGR,
+    cv2.COLOR_BayerRG2BGR: cv2.COLOR_BayerBG2BGR,
+    cv2.COLOR_BayerGB2BGR: cv2.COLOR_BayerGR2BGR,
+    cv2.COLOR_BayerGR2BGR: cv2.COLOR_BayerGB2BGR,
+}
+
+
 def postprocess_galaxy_frame(
     frame_np: np.ndarray,
     rotate_180: bool = False,
     bayer_cvt_code: int = cv2.COLOR_BayerBG2BGR,
     uint16_shift: int = 8,
+    rotation_buffer: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """将大恒原始/转换帧统一为 OpenCV 标准 BGR 图像，并按需软件旋转 180°。
 
-    说明：
-      1. 2D 单通道 Bayer 原图直接经 OpenCV 去马赛克（~0.58 ms，替代耗时的
-         raw.convert("RGB")）；OpenCV 的 Bayer 命名与 GenICam/EMVA1288 互为对角反转，
-         哨兵 MER-139-210U3C 的 BayerRG8 (R G / G B) 对应 cv2.COLOR_BayerBG2BGR；
-         若特定机型实拍红蓝反色可切换为 cv2.COLOR_BayerRG2BGR；
-      2. 若传感器返回高位深 uint16，按相机固定位深右移 uint16_shift 归一化为 uint8，
-         避免逐帧按峰值缩放导致亮度突变；8-bit uint8 路径零额外开销；
-      3. 3 通道数组直接透传（与 PR #15 一致，不做多余 R/B 通道交换）；
-      4. 先完成 Bayer->BGR 再做软件 cv2.rotate(ROTATE_180)，避免翻转破坏 Bayer 阵列顺序。
+    偶数宽高的 Bayer 帧先旋转单通道图，再按新排列去马赛克。
+    rotation_buffer 仅用于单通道临时存储，返回的 BGR 帧拥有独立内存。
+    奇数尺寸、其他转换码和已解码帧沿用原有的输出端旋转。
     """
     if frame_np.dtype != np.uint8:
         if frame_np.dtype == np.uint16:
@@ -45,6 +49,11 @@ def postprocess_galaxy_frame(
             frame_np = np.clip(frame_np, 0, 255).astype(np.uint8)
 
     if frame_np.ndim == 2:
+        if rotate_180 and bayer_cvt_code in _ROTATED_BAYER_CODE:
+            height, width = frame_np.shape
+            if height % 2 == 0 and width % 2 == 0:
+                rotated = cv2.flip(frame_np, -1, dst=rotation_buffer)
+                return cv2.cvtColor(rotated, _ROTATED_BAYER_CODE[bayer_cvt_code])
         bgr_frame = cv2.cvtColor(frame_np, bayer_cvt_code)
     else:
         bgr_frame = frame_np
@@ -216,6 +225,7 @@ class GalaxyCameraDriver:
 
     def _capture_loop(self) -> None:
         gx = self._gx
+        rotation_buffer = None
         while self._running and self._cam is not None:
             try:
                 raw = self._cam.data_stream[0].get_image(timeout=100)
@@ -249,8 +259,15 @@ class GalaxyCameraDriver:
                 if raw_np is None:
                     continue
 
+            # 缓冲区仅由采集线程持有，不能复用消费者仍在读取的 BGR 帧。
+            if (self.rotate_180 and raw_np.ndim == 2
+                    and self._bayer_cvt_code in _ROTATED_BAYER_CODE
+                    and (rotation_buffer is None or rotation_buffer.shape != raw_np.shape)):
+                rotation_buffer = np.empty(raw_np.shape, dtype=np.uint8)
+
             bgr_frame = postprocess_galaxy_frame(
                 raw_np,
+                rotation_buffer=rotation_buffer,
                 rotate_180=self.rotate_180,
                 bayer_cvt_code=self._bayer_cvt_code,
                 uint16_shift=self._uint16_shift if self._uint16_shift is not None else 8,
