@@ -11,12 +11,15 @@
   4. 输出统一为 OpenCV 标准 BGR uint8 图像 + 单调时钟曝光完成时间戳 (perf_counter)。
 ================================================================================
 """
+import logging
 import threading
 import time
 from typing import Optional, Tuple
 
 import cv2
 import numpy as np
+
+_LOG = logging.getLogger(__name__)
 
 
 # 宽高均为偶数时，旋转 180° 使 Bayer 2×2 单元的对角位置互换。
@@ -65,6 +68,9 @@ def postprocess_galaxy_frame(
 class GalaxyCameraDriver:
     """大恒 USB3.0 工业相机非阻塞高帧率采集器。"""
 
+    _FRAME_TIMEOUT = 0.5
+    _RETRY_DELAY = 0.5
+
     def __init__(
         self,
         serial_number: str = "",
@@ -94,14 +100,19 @@ class GalaxyCameraDriver:
         self._latest_frame: Optional[np.ndarray] = None
         self._latest_ts: float = 0.0
         self._consumed: bool = True
-        self._running: bool = False
+        self._stop = threading.Event()
+        self.state = "stopped"
+        self.reconnect_count = 0
+        self.last_error = ""
+        self._rotation_buffer = None
         self._thread: Optional[threading.Thread] = None
 
         self.frames_captured = 0
         self.frames_skipped = 0
 
-    def open(self) -> bool:
-        """打开并初始化大恒相机硬件参数，失败返回 False（绝不直接退出进程）。"""
+    def _load_sdk(self) -> None:
+        if self._gx is not None:
+            return
         try:
             import gxipy as gx  # type: ignore
         except ImportError as exc:
@@ -110,17 +121,31 @@ class GalaxyCameraDriver:
             ) from exc
 
         self._gx = gx
+
+    def open(self) -> bool:
+        """首次成功开流后固定序列号，避免重连时误用另一台相机的标定。"""
+        self._load_sdk()
+        gx = self._gx
         self._device_manager = gx.DeviceManager()
         dev_num, dev_info_list = self._device_manager.update_device_list()
         if dev_num == 0:
             return False
 
-        if self.serial_number:
-            self._cam = self._device_manager.open_device_by_sn(self.serial_number)
-        else:
-            sn = dev_info_list[0].get("sn")
-            self._cam = self._device_manager.open_device_by_sn(sn)
+        sn = self.serial_number or dev_info_list[0].get("sn")
+        if not sn or not any(info.get("sn") == sn for info in dev_info_list):
+            return False
+        self._cam = self._device_manager.open_device_by_sn(sn)
+        try:
+            self._configure_camera()
+            self._cam.stream_on()
+        except Exception:
+            self._close_camera()
+            raise
+        self.serial_number = sn
+        return True
 
+    def _configure_camera(self) -> None:
+        gx = self._gx
         if self._cam.TriggerMode.is_implemented():
             self._cam.TriggerMode.set(gx.GxSwitchEntry.OFF)
         if self._cam.Width.is_implemented():
@@ -144,9 +169,6 @@ class GalaxyCameraDriver:
         self.set_white_balance(*self.wb_rgb)
         self._bayer_cvt_code = self._resolve_bayer_cvt_code()
         self._uint16_shift = self._resolve_uint16_shift()
-
-        self._cam.stream_on()
-        return True
 
     def _get_pixel_format_name(self) -> str:
         """读取相机当前 PixelFormat 名称（大写），不可用时返回空串。"""
@@ -205,83 +227,143 @@ class GalaxyCameraDriver:
             return default_code
 
     def start(self) -> None:
-        if self._cam is None and not self.open():
-            raise RuntimeError("未找到大恒工业相机硬件，请检查 USB3.0 线缆与 udev 规则！")
-        self._running = True
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._load_sdk()  # 缺少 SDK 属于部署错误，仍在调用线程直接报错。
+        self._stop.clear()
         self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
-        self._running = False
+        self._stop.set()
         if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1.0)
-        if self._cam is not None:
+            self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                _LOG.warning("Galaxy SDK 尚未退出，等待采集线程自行释放设备")
+                return
+        else:
+            self._close_camera()  # 兼容只调用 open() 的场景
+
+    def _close_camera(self) -> None:
+        with self._lock:
+            self._latest_frame = None
+            self._latest_ts = 0.0
+            self._consumed = True
+        cam, self._cam = self._cam, None
+        if cam is not None:
             try:
-                self._cam.stream_off()
-                self._cam.close_device()
+                cam.stream_off()
             except Exception:
-                pass
-            self._cam = None
+                pass  # 拔线后停流可能失败，仍需尝试关闭设备。
+            try:
+                cam.close_device()
+            except Exception as exc:
+                _LOG.warning("Galaxy 关闭设备失败: %s", exc)
+        self._device_manager = None
 
     def _capture_loop(self) -> None:
-        gx = self._gx
-        rotation_buffer = None
-        while self._running and self._cam is not None:
-            try:
-                raw = self._cam.data_stream[0].get_image(timeout=100)
-            except Exception:
-                time.sleep(0.01)
-                continue
+        delay = self._RETRY_DELAY
+        next_warning = 0.0
+        was_online = False
+        self.state = "connecting"
+        last_good = time.monotonic()
+        try:
+            while not self._stop.is_set():
+                if self._cam is None:
+                    self.state = "connecting"
+                    try:
+                        if not self.open():
+                            raise ConnectionError("未找到指定相机")
+                        last_good = time.monotonic()
+                        continue
+                    except Exception as exc:
+                        self.last_error = str(exc)
+                else:
+                    try:
+                        valid = self._capture_one()
+                        error = "没有有效图像"
+                    except Exception as exc:
+                        valid, error = False, str(exc)
+                    if valid:
+                        last_good = time.monotonic()
+                        if self.state != "streaming":
+                            self.state = "streaming"
+                            if was_online:
+                                self.reconnect_count += 1
+                            was_online = True
+                            delay = self._RETRY_DELAY
+                            self.last_error = ""
+                            _LOG.info("Galaxy 相机 %s 已开始采集", self.serial_number)
+                        continue
+                    if time.monotonic() - last_good < self._FRAME_TIMEOUT:
+                        self._stop.wait(0.01)
+                        continue
+                    self.last_error = error
 
-            if raw is None or raw.get_status() != gx.GxFrameStatusList.SUCCESS:
-                continue
+                self.state = "recovering"
+                self._close_camera()
+                if time.monotonic() >= next_warning:
+                    _LOG.warning("Galaxy 相机 %s 异常，准备重连: %s", self.serial_number, self.last_error)
+                    next_warning = time.monotonic() + 5.0
+                self._stop.wait(delay)
+                delay = min(5.0, delay * 2)
+        finally:
+            self._close_camera()
+            self.state = "stopped"
 
-            capture_ts = time.perf_counter()
-            self.frames_captured += 1
+    def _capture_one(self) -> bool:
+        """有效的主动跳帧也表明设备仍在正常出图。"""
+        raw = self._cam.data_stream[0].get_image(timeout=100)
+        if raw is None or raw.get_status() != self._gx.GxFrameStatusList.SUCCESS:
+            return False
 
-            # 继承旧仓关键优化：若推理线程尚未取走上一帧，跳过耗时的 Bayer 转码
-            with self._lock:
-                skip = self._latest_frame is not None and not self._consumed
-            if skip:
-                self.frames_skipped += 1
-                continue
+        capture_ts = time.perf_counter()
+        self.frames_captured += 1
 
-            raw_np = raw.get_numpy_array()
+        # 继承旧仓关键优化：若推理线程尚未取走上一帧，跳过耗时的 Bayer 转码
+        with self._lock:
+            skip = self._latest_frame is not None and not self._consumed
+        if skip:
+            self.frames_skipped += 1
+            return True
+
+        raw_np = raw.get_numpy_array()
+        if raw_np is None:
+            return False
+
+        if raw_np.dtype != np.uint8 and self._uint16_shift is None:
+            # 无法识别高位深位宽时回退至 SDK 转换，避免盲目位移导致亮度范围错误
+            rgb_image = raw.convert("RGB")
+            if rgb_image is None:
+                return False
+            raw_np = rgb_image.get_numpy_array()
             if raw_np is None:
-                continue
+                return False
 
-            if raw_np.dtype != np.uint8 and self._uint16_shift is None:
-                # 无法识别高位深位宽时回退至 SDK 转换，避免盲目位移导致亮度范围错误
-                rgb_image = raw.convert("RGB")
-                if rgb_image is None:
-                    continue
-                raw_np = rgb_image.get_numpy_array()
-                if raw_np is None:
-                    continue
+        # 缓冲区仅由采集线程持有，不能复用消费者仍在读取的 BGR 帧。
+        if (self.rotate_180 and raw_np.ndim == 2
+                and self._bayer_cvt_code in _ROTATED_BAYER_CODE
+                and (self._rotation_buffer is None or self._rotation_buffer.shape != raw_np.shape)):
+            self._rotation_buffer = np.empty(raw_np.shape, dtype=np.uint8)
 
-            # 缓冲区仅由采集线程持有，不能复用消费者仍在读取的 BGR 帧。
-            if (self.rotate_180 and raw_np.ndim == 2
-                    and self._bayer_cvt_code in _ROTATED_BAYER_CODE
-                    and (rotation_buffer is None or rotation_buffer.shape != raw_np.shape)):
-                rotation_buffer = np.empty(raw_np.shape, dtype=np.uint8)
+        bgr_frame = postprocess_galaxy_frame(
+            raw_np,
+            rotation_buffer=self._rotation_buffer,
+            rotate_180=self.rotate_180,
+            bayer_cvt_code=self._bayer_cvt_code,
+            uint16_shift=self._uint16_shift if self._uint16_shift is not None else 8,
+        )
 
-            bgr_frame = postprocess_galaxy_frame(
-                raw_np,
-                rotation_buffer=rotation_buffer,
-                rotate_180=self.rotate_180,
-                bayer_cvt_code=self._bayer_cvt_code,
-                uint16_shift=self._uint16_shift if self._uint16_shift is not None else 8,
-            )
-
-            with self._lock:
-                self._latest_frame = bgr_frame
-                self._latest_ts = capture_ts
-                self._consumed = False
+        with self._lock:
+            self._latest_frame = bgr_frame
+            self._latest_ts = capture_ts
+            self._consumed = False
+        return True
 
     def get_frame(self) -> Tuple[Optional[np.ndarray], float]:
         """获取最新未消费的 BGR 图像帧及其采集单调时间戳。"""
         with self._lock:
-            if self._latest_frame is None or self._consumed:
+            if self._stop.is_set() or self._latest_frame is None or self._consumed:
                 return None, 0.0
             self._consumed = True
             return self._latest_frame, self._latest_ts
