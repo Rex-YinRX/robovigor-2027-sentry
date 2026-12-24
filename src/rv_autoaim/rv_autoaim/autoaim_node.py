@@ -104,6 +104,8 @@ def _resolve_resource_path(raw_path: str) -> str:
 class AutoaimNode(Node):
     """串联检测 -> IPPE PnP -> 世界系变换 -> 3D EKF -> 空气阻力弹道 -> 动态火控的 ROS 2 主节点。"""
 
+    _MAX_FRAME_DT_SEC = 0.2
+
     def __init__(self) -> None:
         super().__init__("autoaim_node")
 
@@ -619,7 +621,7 @@ class AutoaimNode(Node):
             self._last_frame_stamp = None
             raw_dt = mono_dt
 
-        return min(0.2, max(1e-4, raw_dt))
+        return min(self._MAX_FRAME_DT_SEC, max(1e-4, raw_dt))
 
     # ------------------------------------------------------------------
     # 目标关联
@@ -820,6 +822,14 @@ class AutoaimNode(Node):
         assert self._camera_driver is not None
         while not self._capture_stop_event.is_set() and rclpy.ok():
             frame, capture_mono = self._camera_driver.get_frame()
+            # 超过 dt 上限后不延续旧状态。即使线程暂停期间错过空帧，也在恢复首帧前复位。
+            if (self._last_frame_mono is not None
+                    and time.perf_counter() - self._last_frame_mono > self._MAX_FRAME_DT_SEC):
+                self.aim_solver.reset_fire_readiness()
+                self.ekf.reset()
+                self.kf_cv.reset()
+                self._last_frame_mono = None
+                self._last_frame_stamp = None
             if frame is None:
                 time.sleep(0.0005)
                 continue

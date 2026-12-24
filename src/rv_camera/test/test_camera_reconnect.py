@@ -236,7 +236,7 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual((self.driver.exposure_us, self.driver.gain_db, self.driver.wb_rgb), previous)
 
     def test_stop_cancels_pending_open(self):
-        for stage in ("enumerate", "open", "configure"):
+        for stage in ("enumerate", "open", "configure", "exposure"):
             with self.subTest(stage=stage):
                 cam = self.devices["A"] = camera(1)
                 entered, release = Event(), Event()
@@ -256,6 +256,8 @@ class ReconnectTests(unittest.TestCase):
                 self.manager.reset_mock()
                 if stage == "configure":
                     cam.Width.set.side_effect = pause(None)
+                if stage == "exposure":
+                    cam.ExposureTime.set.side_effect = pause(None)
                 self.driver.start()
                 worker = self.driver._thread
                 try:
@@ -274,6 +276,11 @@ class ReconnectTests(unittest.TestCase):
                     cam.close_device.assert_called_once()
                 if stage == "open":
                     cam.Width.set.assert_not_called()
+                if stage == "configure":
+                    cam.Height.set.assert_not_called()
+                    cam.ExposureTime.set.assert_not_called()
+                if stage == "exposure":
+                    cam.Gain.set.assert_not_called()
 
     def test_partial_white_balance_write_survives_reconnect(self):
         first = self.devices["A"] = camera(1)

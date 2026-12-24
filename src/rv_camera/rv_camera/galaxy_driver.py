@@ -156,31 +156,38 @@ class GalaxyCameraDriver:
 
     def _configure_camera(self) -> None:
         gx = self._gx
-        if self._cam.TriggerMode.is_implemented():
-            self._cam.TriggerMode.set(gx.GxSwitchEntry.OFF)
-        if self._cam.Width.is_implemented():
-            self._cam.Width.set(self.width)
-        if self._cam.Height.is_implemented():
-            self._cam.Height.set(self.height)
-        if self._cam.AcquisitionFrameRateMode.is_implemented():
-            self._cam.AcquisitionFrameRateMode.set(gx.GxSwitchEntry.ON)
-        if self._cam.AcquisitionFrameRate.is_implemented():
-            self._cam.AcquisitionFrameRate.set(self.fps)
-
-        if self._cam.ExposureAuto.is_implemented():
-            self._cam.ExposureAuto.set(gx.GxAutoEntry.OFF)
-        if self._cam.GainAuto.is_implemented():
-            self._cam.GainAuto.set(gx.GxAutoEntry.OFF)
-        if self._cam.BalanceWhiteAuto.is_implemented():
-            self._cam.BalanceWhiteAuto.set(gx.GxAutoEntry.OFF)
+        # SDK 调用可能阻塞，返回后若已请求停止，跳过剩余配置并由 open() 清理。
+        for name, value in (
+            ("TriggerMode", gx.GxSwitchEntry.OFF),
+            ("Width", self.width),
+            ("Height", self.height),
+            ("AcquisitionFrameRateMode", gx.GxSwitchEntry.ON),
+            ("AcquisitionFrameRate", self.fps),
+            ("ExposureAuto", gx.GxAutoEntry.OFF),
+            ("GainAuto", gx.GxAutoEntry.OFF),
+            ("BalanceWhiteAuto", gx.GxAutoEntry.OFF),
+        ):
+            if self._stop.is_set():
+                return
+            feature = getattr(self._cam, name)
+            if feature.is_implemented() and not self._stop.is_set():
+                feature.set(value)
 
         # 读取重连配置和应用设置期间，避免并发更新被旧值覆盖。
         with self._settings_lock:
+            if self._stop.is_set():
+                return
             self.set_exposure(self.exposure_us)
+            if self._stop.is_set():
+                return
             self.set_gain(self.gain_db)
+            if self._stop.is_set():
+                return
             self.set_white_balance(*self.wb_rgb)
-        self._bayer_cvt_code = self._resolve_bayer_cvt_code()
-        self._uint16_shift = self._resolve_uint16_shift()
+        if not self._stop.is_set():
+            self._bayer_cvt_code = self._resolve_bayer_cvt_code()
+        if not self._stop.is_set():
+            self._uint16_shift = self._resolve_uint16_shift()
 
     def _get_pixel_format_name(self) -> str:
         """读取相机当前 PixelFormat 名称（大写），不可用时返回空串。"""
