@@ -469,6 +469,10 @@ class AutoaimNode(Node):
             self._capture_thread.start()
             capture_mode = "direct_galaxy"
         else:
+            self._topic_condition = threading.Condition()
+            self._pending_image = None
+            self._topic_stamp = None
+            self._topic_gap = False
             self.create_subscription(
                 Image,
                 image_raw_topic,
@@ -476,6 +480,10 @@ class AutoaimNode(Node):
                 sensor_qos,
                 callback_group=self._image_cb_group,
             )
+            self._capture_thread = threading.Thread(
+                target=self._topic_capture_loop, name="autoaim_topic_capture", daemon=True
+            )
+            self._capture_thread.start()
             capture_mode = f"topic({image_raw_topic})"
 
         self.get_logger().info(
@@ -853,12 +861,40 @@ class AutoaimNode(Node):
                 )
 
     def _on_image(self, msg: Image) -> None:
-        image_stamp_sec = self._stamp_to_sec(msg.header.stamp)
-        # 话题模式按发布端图像时间识别断流，不使用回调处理耗时。
-        if self._last_frame_stamp is not None and image_stamp_sec > 0.0:
-            delta = image_stamp_sec - self._last_frame_stamp
-            if delta < 0.0 or delta > self._MAX_FRAME_DT_SEC:
+        """接收回调只记录相邻消息的连续性，不等待解码和推理。"""
+        stamp = self._stamp_to_sec(msg.header.stamp)
+        with self._topic_condition:
+            if self._capture_stop_event.is_set():
+                return
+            if self._topic_stamp is not None and stamp > 0.0:
+                delta = stamp - self._topic_stamp
+                if delta < 0.0 or delta > self._MAX_FRAME_DT_SEC:
+                    self._topic_gap = True
+            self._topic_stamp = stamp if stamp > 0.0 else None
+            # 覆盖旧消息时保留断流标记，直到处理线程取走恢复后的图像。
+            self._pending_image = (msg, stamp)
+            self._topic_condition.notify()
+
+    def _topic_capture_loop(self) -> None:
+        while True:
+            with self._topic_condition:
+                self._topic_condition.wait_for(
+                    lambda: self._pending_image is not None or self._capture_stop_event.is_set()
+                )
+                if self._capture_stop_event.is_set():
+                    return
+                msg, stamp = self._pending_image
+                self._pending_image = None
+                gap, self._topic_gap = self._topic_gap, False
+
+            if gap:
                 self._reset_after_image_gap()
+            try:
+                self._process_topic_image(msg, stamp)
+            except Exception as exc:
+                self.get_logger().error(f"Topic frame processing error: {exc}", throttle_duration_sec=1.0)
+
+    def _process_topic_image(self, msg: Image, image_stamp_sec: float) -> None:
         frame = decode_image_to_bgr(
             msg.data,
             height=int(msg.height),
@@ -1166,6 +1202,10 @@ class AutoaimNode(Node):
 
     def destroy_node(self) -> bool:
         self._capture_stop_event.set()
+        if not self._direct_capture:
+            with self._topic_condition:
+                self._pending_image = None
+                self._topic_condition.notify_all()
         capture_still_alive = False
         if self._capture_thread is not None and self._capture_thread.is_alive():
             self._capture_thread.join(timeout=1.0)
@@ -1178,7 +1218,7 @@ class AutoaimNode(Node):
             self._camera_driver = None
         if capture_still_alive:
             self.get_logger().warn(
-                "Direct capture thread did not exit within 1.0s; skipping detector.close() to avoid CUDA UAF"
+                "Capture thread did not exit within 1.0s; skipping detector.close() to avoid CUDA UAF"
             )
         elif hasattr(self, "detector") and hasattr(self.detector, "close"):
             try:

@@ -1,7 +1,8 @@
 """Offline hot-plug tests using the real capture thread and a fake gxipy."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event
 import time
 import unittest
 from unittest.mock import Mock, call, patch
@@ -339,12 +340,11 @@ class ReconnectTests(unittest.TestCase):
             self.driver.start()
 
         with patch.object(self.driver, "_capture_loop", run):
-            threads = [Thread(target=start) for _ in range(2)]
-            for thread in threads:
-                thread.start()
-            gate.wait(timeout=2)
-            for thread in threads:
-                thread.join(2)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                calls = [pool.submit(start) for _ in range(2)]
+                gate.wait(timeout=2)
+                for future in calls:
+                    future.result(timeout=2)
             self.assertTrue(started.wait(2))
             self.driver.stop()
         self.assertEqual(len(workers), 1)
@@ -358,11 +358,56 @@ class ReconnectTests(unittest.TestCase):
                 self.assertTrue(self.driver._capture_one())
             frame, _, gap = self.driver.get_frame_with_gap()
             self.assertIsNotNone(frame)
-            self.assertAlmostEqual(gap, 0.01)
-            clock.return_value = 11.0
-            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.5)
+            self.assertEqual(gap, 0.0)  # 缓存的首帧早于后续跳帧
+            clock.return_value = 10.51
             self.assertTrue(self.driver._capture_one())
+            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.01)
             clock.return_value = 11.01
+            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.5)
+            self.assertTrue(self.driver._capture_one())
+            clock.return_value = 11.02
             self.assertTrue(self.driver._capture_one())
             self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.5)
-            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.0)
+            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.01)
+
+    def test_stop_during_sync_open(self):
+        entered, release = Event(), Event()
+        cam = self.devices["A"] = camera(1)
+
+        def blocked(value):
+            entered.set()
+            release.wait(5)
+
+        cam.Width.set.side_effect = blocked
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            opening = pool.submit(self.driver.open)
+            try:
+                self.assertTrue(entered.wait(2))
+                stopping = pool.submit(self.driver.stop)
+                self.assertTrue(self.driver._stop.wait(1))
+                with self.assertRaises(RuntimeError):
+                    self.driver.start()
+            finally:
+                release.set()
+            stopping.result(timeout=2)
+            self.assertFalse(opening.result(timeout=2))
+        cam.stream_on.assert_not_called()
+        cam.close_device.assert_called_once()
+        self.assertTrue(self.driver.open())
+
+    def test_gap_belongs_to_recovered_frame(self):
+        self.devices["A"] = camera(1)
+        self.assertTrue(self.driver.open())
+        with patch("rv_camera.galaxy_driver.time.perf_counter") as clock:
+            clock.return_value = 10.0
+            self.driver._capture_one()
+            clock.return_value = 10.3
+            self.driver._capture_one()
+            _, stamp, gap = self.driver.get_frame_with_gap()
+            self.assertEqual(stamp, 10.0)
+            self.assertLess(gap, 0.2)
+            clock.return_value = 10.31
+            self.driver._capture_one()
+            _, stamp, gap = self.driver.get_frame_with_gap()
+            self.assertEqual(stamp, 10.31)
+            self.assertAlmostEqual(gap, 0.3)

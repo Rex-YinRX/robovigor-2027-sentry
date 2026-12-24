@@ -100,6 +100,8 @@ class GalaxyCameraDriver:
         self._uint16_shift: Optional[int] = None
         self._lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
+        self._sync_opening = False
+        self._frame_gap = 0.0
         self._last_valid_ts = None
         self._pending_gap = 0.0
         self._settings_lock = threading.RLock()
@@ -131,10 +133,28 @@ class GalaxyCameraDriver:
     def open(self) -> bool:
         """同步打开设备，后台采集期间不得另行打开。"""
         with self._lifecycle_lock:
-            if self._thread is not None and self._thread.is_alive():
-                raise RuntimeError("Galaxy 采集线程尚未退出，无法同步打开设备")
+            if self._sync_opening or (self._thread is not None and self._thread.is_alive()):
+                raise RuntimeError("Galaxy 正在打开或采集，无法重复打开设备")
             self._stop.clear()
-            return self._cam is not None or self._open_device()
+            if self._cam is not None:
+                return True
+            self._sync_opening = True
+
+        # SDK 阻塞期间允许 stop() 发出取消。仅打开设备的线程负责清理。
+        try:
+            opened = self._open_device()
+        finally:
+            with self._lifecycle_lock:
+                cancelled = self._stop.is_set()
+                if not cancelled:
+                    self._sync_opening = False
+            if cancelled:
+                try:
+                    self._close_camera()
+                finally:
+                    with self._lifecycle_lock:
+                        self._sync_opening = False
+        return opened and not cancelled
 
     def _open_device(self) -> bool:
         self._load_sdk()
@@ -265,6 +285,8 @@ class GalaxyCameraDriver:
     def start(self) -> None:
         """正常运行时重复启动无效，停止超时后需等旧线程退出再重试。"""
         with self._lifecycle_lock:
+            if self._sync_opening:
+                raise RuntimeError("Galaxy 同步打开尚未结束，请稍后重试 start()")
             if self._thread is not None and self._thread.is_alive():
                 if self._stop.is_set():
                     raise RuntimeError("Galaxy 采集线程正在退出，请等待设备释放后重试 start()")
@@ -277,6 +299,8 @@ class GalaxyCameraDriver:
     def stop(self) -> None:
         with self._lifecycle_lock:
             self._stop.set()
+            if self._sync_opening:
+                return  # 同步 open() 在 SDK 返回后完成清理
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=2.0)
                 if self._thread.is_alive():
@@ -404,6 +428,8 @@ class GalaxyCameraDriver:
 
         with self._lock:
             self._record_valid_capture(capture_ts)
+            # 只交付截至本帧的间隔。之后的跳帧间隔留给下一张实际转换的帧。
+            self._frame_gap, self._pending_gap = self._pending_gap, 0.0
             self._latest_frame = bgr_frame
             self._latest_ts = capture_ts
             self._consumed = False
@@ -422,8 +448,7 @@ class GalaxyCameraDriver:
                 idle = 0.0 if self._last_valid_ts is None else time.perf_counter() - self._last_valid_ts
                 return None, 0.0, max(idle, self._pending_gap)
             self._consumed = True
-            gap, self._pending_gap = self._pending_gap, 0.0
-            return self._latest_frame, self._latest_ts, gap
+            return self._latest_frame, self._latest_ts, self._frame_gap
 
     def get_frame(self) -> Tuple[Optional[np.ndarray], float]:
         """保持相机节点和标定工具的双返回值接口。"""

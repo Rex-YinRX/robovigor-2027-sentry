@@ -1,4 +1,6 @@
-"""Exercise the direct capture loop with a simulated clock and no ROS runtime."""
+"""Exercise direct and topic capture loops with a simulated clock and no ROS runtime."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Condition, Event
 from pathlib import Path
 import runpy
 import sys
@@ -70,14 +72,57 @@ class CaptureTimeoutTests(unittest.TestCase):
         self.node.aim_solver.reset_fire_readiness.assert_not_called()
         self.node.ekf.reset.assert_not_called()
 
+    def run_topic_burst(self, stamps):
+        node = self.node
+        node._topic_condition = Condition()
+        node._pending_image = None
+        node._topic_stamp = None
+        node._topic_gap = False
+        node._capture_stop_event = Event()
+        entered, release, done = Event(), Event(), Event()
+        observed = []
+
+        def process(frame, stamp):
+            observed.append((stamp, node.aim_solver.reset_fire_readiness.call_count))
+            if len(observed) == 1:
+                entered.set()
+                release.wait(3)
+            else:
+                done.set()
+
+        def send(ms):
+            msg = Mock(data=bytes(12), width=2, height=2, encoding="bgr8", step=6)
+            msg.header.stamp.sec = ms // 1000
+            msg.header.stamp.nanosec = ms % 1000 * 1000000
+            node._on_image(msg)
+
+        node._process_frame.side_effect = process
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(node._topic_capture_loop)
+            try:
+                send(10000)
+                self.assertTrue(entered.wait(1))
+                for stamp in stamps:
+                    send(stamp)
+                release.set()
+                self.assertTrue(done.wait(1))
+            finally:
+                release.set()
+                node._capture_stop_event.set()
+                with node._topic_condition:
+                    node._topic_condition.notify_all()
+                worker.result(timeout=2)
+        return observed
+
+    def test_topic_slow_consumer_does_not_reset(self):
+        self.assertEqual(self.run_topic_burst(range(10005, 10301, 5)), [(10.0, 0), (10.3, 0)])
+
     def test_topic_recovery_resets_before_processing(self):
-        msg = Mock(data=bytes(12), width=2, height=2, encoding="bgr8", step=6)
-        msg.header.stamp.sec = 11
-        msg.header.stamp.nanosec = 0
-        self.node._on_image(msg)
-        self.node.aim_solver.reset_fire_readiness.assert_called_once()
+        self.assertEqual(self.run_topic_burst([10300, 10305, 10310]), [(10.0, 0), (10.31, 1)])
         self.node.kf_cv.reset.assert_called_once()
-        self.node._process_frame.assert_called_once()
+
+    def test_topic_clock_rewind(self):
+        self.assertEqual(self.run_topic_burst([9000, 9010]), [(10.0, 0), (9.01, 1)])
 
     def test_short_empty_poll_preserves_state(self):
         self.run_frames([(None, 0, 0.01), (object(), 10.02, 0.02)], [10.02])
