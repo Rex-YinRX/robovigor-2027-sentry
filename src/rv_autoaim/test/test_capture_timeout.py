@@ -41,6 +41,12 @@ class CaptureTimeoutTests(unittest.TestCase):
         node.get_clock = Mock()
         node.get_clock.return_value.now.return_value.nanoseconds = 11000000000
         node._process_frame = Mock()
+        node.get_logger = Mock()
+        node._read_gimbal_snapshot = Mock(return_value=(0, None, 0.3, -0.1, 0, 0, True))
+        node._world_frame_id = "world"
+        node._self_color_id = 1
+        node._cmd_pub = Mock()
+        node._target_pub = Mock()
 
     def run_frames(self, frames, times):
         node = self.node
@@ -72,7 +78,7 @@ class CaptureTimeoutTests(unittest.TestCase):
         self.node.aim_solver.reset_fire_readiness.assert_not_called()
         self.node.ekf.reset.assert_not_called()
 
-    def run_topic_burst(self, stamps):
+    def run_topic_burst(self, stamps, fail_first=False):
         node = self.node
         node._topic_condition = Condition()
         node._pending_image = None
@@ -87,6 +93,8 @@ class CaptureTimeoutTests(unittest.TestCase):
             if len(observed) == 1:
                 entered.set()
                 release.wait(3)
+                if fail_first:
+                    raise RuntimeError("simulated frame error")
             else:
                 done.set()
 
@@ -130,3 +138,31 @@ class CaptureTimeoutTests(unittest.TestCase):
         self.node.ekf.reset.assert_not_called()
         self.node.kf_cv.reset.assert_not_called()
         self.node._process_frame.assert_called_once()
+
+    def assert_safe_stop(self):
+        self.node.aim_solver.reset_fire_readiness.assert_called_once()
+        self.node._cmd_pub.publish.assert_called_once()
+        cmd = self.node._cmd_pub.publish.call_args.args[0]
+        self.assertEqual((cmd.fire, cmd.yaw_vel_ff_rad_s, cmd.pitch_vel_ff_rad_s), (0, 0.0, 0.0))
+        self.assertEqual((cmd.yaw_target_rad, cmd.pitch_target_rad), (0.3, -0.1))
+        self.assertFalse(self.node._target_pub.publish.call_args.args[0].locked)
+
+    def test_topic_failure_stops_before_next_frame(self):
+        with patch.dict(self.node._publish_safe_stop.__globals__, GimbalCmd=Mock(FIRE_OFF=0, MODE_HOLD_OR_SCAN=0)):
+            observed = self.run_topic_burst([10005], fail_first=True)
+        self.assertEqual(observed, [(10.0, 0), (10.005, 1)])
+        self.assert_safe_stop()
+
+    def test_direct_failure_stops_before_next_frame(self):
+        self.node._process_frame.side_effect = [RuntimeError("simulated frame error"), None]
+        with patch.dict(self.node._publish_safe_stop.__globals__, GimbalCmd=Mock(FIRE_OFF=0, MODE_HOLD_OR_SCAN=0)):
+            self.run_frames([(object(), 10.01, 0.01), (object(), 10.02, 0.01)], [10.01, 10.02])
+        self.assert_safe_stop()
+        self.assertEqual(self.node._process_frame.call_count, 2)
+
+    def test_zero_stamp_does_not_erase_gap(self):
+        self.assertEqual(self.run_topic_burst([0, 10300]), [(10.0, 0), (10.3, 1)])
+
+    def test_zero_stamp_invalidates_continuity(self):
+        self.assertEqual(self.run_topic_burst([0, 0]), [(10.0, 0), (0.0, 1)])
+        self.assertEqual(self.node._topic_stamp, 10.0)

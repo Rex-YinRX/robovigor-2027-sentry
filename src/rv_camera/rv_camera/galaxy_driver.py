@@ -473,6 +473,10 @@ class GalaxyCameraDriver:
     def set_white_balance(self, r: float, g: float, b: float) -> None:
         rgb = tuple(max(1.0, min(float(v), 7.99)) for v in (r, g, b))
         with self._settings_lock:
+            # 取消同步打开后，旧设备可能尚未释放。此时仅保存下次连接的配置。
+            if self._stop.is_set():
+                self.wb_rgb = rgb
+                return
             if self._cam is not None and self._cam.BalanceRatioSelector.is_implemented():
                 selector = self._gx.GxBalanceRatioSelectorEntry
                 # SDK 分通道写入。保留每次成功写入的值，后续通道失败仍向调用方报错。

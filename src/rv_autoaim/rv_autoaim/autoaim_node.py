@@ -855,10 +855,13 @@ class AutoaimNode(Node):
             try:
                 self._process_frame(frame, image_stamp_sec)
             except Exception as exc:
-                self.get_logger().error(
-                    f"Direct capture frame processing error: {exc}",
-                    throttle_duration_sec=1.0,
-                )
+                self._stop_after_frame_error(now_mono, f"Direct capture frame processing error: {exc}")
+
+    def _stop_after_frame_error(self, timestamp: float, reason: str) -> None:
+        """处理失败打断连续观测，下一帧不得沿用失败前的就绪计数。"""
+        self.aim_solver.reset_fire_readiness()
+        _, _, yaw, pitch, _, _, valid = self._read_gimbal_snapshot()
+        self._publish_safe_stop(timestamp, yaw if valid else 0.0, pitch if valid else 0.0, reason)
 
     def _on_image(self, msg: Image) -> None:
         """接收回调只记录相邻消息的连续性，不等待解码和推理。"""
@@ -866,11 +869,15 @@ class AutoaimNode(Node):
         with self._topic_condition:
             if self._capture_stop_event.is_set():
                 return
-            if self._topic_stamp is not None and stamp > 0.0:
-                delta = stamp - self._topic_stamp
-                if delta < 0.0 or delta > self._MAX_FRAME_DT_SEC:
-                    self._topic_gap = True
-            self._topic_stamp = stamp if stamp > 0.0 else None
+            if stamp > 0.0 and math.isfinite(stamp):
+                if self._topic_stamp is not None:
+                    delta = stamp - self._topic_stamp
+                    if delta < 0.0 or delta > self._MAX_FRAME_DT_SEC:
+                        self._topic_gap = True
+                self._topic_stamp = stamp
+            else:
+                # 无效时间戳无法证明观测连续，保留上次有效时间供后续比较。
+                self._topic_gap = True
             # 覆盖旧消息时保留断流标记，直到处理线程取走恢复后的图像。
             self._pending_image = (msg, stamp)
             self._topic_condition.notify()
@@ -892,7 +899,7 @@ class AutoaimNode(Node):
             try:
                 self._process_topic_image(msg, stamp)
             except Exception as exc:
-                self.get_logger().error(f"Topic frame processing error: {exc}", throttle_duration_sec=1.0)
+                self._stop_after_frame_error(time.perf_counter(), f"Topic frame processing error: {exc}")
 
     def _process_topic_image(self, msg: Image, image_stamp_sec: float) -> None:
         frame = decode_image_to_bgr(

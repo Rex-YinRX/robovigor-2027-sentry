@@ -379,12 +379,16 @@ class ReconnectTests(unittest.TestCase):
             release.wait(5)
 
         cam.Width.set.side_effect = blocked
+        cam.BalanceRatioSelector.is_implemented.return_value = True
         with ThreadPoolExecutor(max_workers=2) as pool:
             opening = pool.submit(self.driver.open)
             try:
                 self.assertTrue(entered.wait(2))
                 stopping = pool.submit(self.driver.stop)
                 self.assertTrue(self.driver._stop.wait(1))
+                stopping.result(timeout=2)
+                self.driver.set_white_balance(1.8, 1.2, 1.6)
+                cam.BalanceRatio.set.assert_not_called()
                 with self.assertRaises(RuntimeError):
                     self.driver.start()
             finally:
@@ -394,6 +398,7 @@ class ReconnectTests(unittest.TestCase):
         cam.stream_on.assert_not_called()
         cam.close_device.assert_called_once()
         self.assertTrue(self.driver.open())
+        self.assertEqual(cam.BalanceRatio.set.call_args_list, [call(1.8), call(1.2), call(1.6)])
 
     def test_gap_belongs_to_recovered_frame(self):
         self.devices["A"] = camera(1)
