@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--cols", type=int, default=9, help="Inner corners horizontally")
     parser.add_argument("--rows", type=int, default=6, help="Inner corners vertically")
     parser.add_argument("--exposure-us", type=float, default=6000.0, help="Higher exposure for paper board")
+    parser.add_argument("--serial-number", default="", help="Galaxy camera serial number")
     parser.add_argument("--webcam", type=int, default=-1, help="Use /dev/videoN if >= 0 instead of Galaxy")
     parser.add_argument(
         "--rotate-180",
@@ -46,6 +47,7 @@ def main() -> int:
         cap = cv2.VideoCapture(args.webcam)
     else:
         galaxy = GalaxyCameraDriver(
+            serial_number=args.serial_number,
             exposure_us=args.exposure_us,
             fps=30.0,
             rotate_180=bool(args.rotate_180),

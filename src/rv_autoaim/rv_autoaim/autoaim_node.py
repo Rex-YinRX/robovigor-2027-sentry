@@ -817,19 +817,21 @@ class AutoaimNode(Node):
             status_text=status_text,
         )
 
+    def _reset_after_image_gap(self) -> None:
+        """断流后丢弃旧状态，恢复首帧重新建立时间基准。"""
+        self.aim_solver.reset_fire_readiness()
+        self.ekf.reset()
+        self.kf_cv.reset()
+        self._last_frame_mono = None
+        self._last_frame_stamp = None
+
     def _direct_capture_loop(self) -> None:
         """同进程直采消费线程：从 GalaxyCameraDriver 取最新 BGR 帧并复用 _process_frame。"""
         assert self._camera_driver is not None
         while not self._capture_stop_event.is_set() and rclpy.ok():
-            frame, capture_mono = self._camera_driver.get_frame()
-            # 超过 dt 上限后不延续旧状态。即使线程暂停期间错过空帧，也在恢复首帧前复位。
-            if (self._last_frame_mono is not None
-                    and time.perf_counter() - self._last_frame_mono > self._MAX_FRAME_DT_SEC):
-                self.aim_solver.reset_fire_readiness()
-                self.ekf.reset()
-                self.kf_cv.reset()
-                self._last_frame_mono = None
-                self._last_frame_stamp = None
+            frame, capture_mono, gap = self._camera_driver.get_frame_with_gap()
+            if gap > self._MAX_FRAME_DT_SEC and self._last_frame_mono is not None:
+                self._reset_after_image_gap()
             if frame is None:
                 time.sleep(0.0005)
                 continue
@@ -852,6 +854,11 @@ class AutoaimNode(Node):
 
     def _on_image(self, msg: Image) -> None:
         image_stamp_sec = self._stamp_to_sec(msg.header.stamp)
+        # 话题模式按发布端图像时间识别断流，不使用回调处理耗时。
+        if self._last_frame_stamp is not None and image_stamp_sec > 0.0:
+            delta = image_stamp_sec - self._last_frame_stamp
+            if delta < 0.0 or delta > self._MAX_FRAME_DT_SEC:
+                self._reset_after_image_gap()
         frame = decode_image_to_bgr(
             msg.data,
             height=int(msg.height),

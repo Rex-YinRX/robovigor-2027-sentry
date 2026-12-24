@@ -99,6 +99,9 @@ class GalaxyCameraDriver:
         self._bayer_cvt_code: int = cv2.COLOR_BayerBG2BGR
         self._uint16_shift: Optional[int] = None
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._last_valid_ts = None
+        self._pending_gap = 0.0
         self._settings_lock = threading.RLock()
         self._latest_frame: Optional[np.ndarray] = None
         self._latest_ts: float = 0.0
@@ -126,7 +129,14 @@ class GalaxyCameraDriver:
         self._gx = gx
 
     def open(self) -> bool:
-        """首次成功开流后固定序列号，避免重连时误用另一台相机的标定。"""
+        """同步打开设备，后台采集期间不得另行打开。"""
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                raise RuntimeError("Galaxy 采集线程尚未退出，无法同步打开设备")
+            self._stop.clear()
+            return self._cam is not None or self._open_device()
+
+    def _open_device(self) -> bool:
         self._load_sdk()
         gx = self._gx
         self._device_manager = gx.DeviceManager()
@@ -136,7 +146,14 @@ class GalaxyCameraDriver:
         if self._stop.is_set() or dev_num == 0:
             return False
 
-        sn = self.serial_number or dev_info_list[0].get("sn")
+        if not self.serial_number:
+            if dev_num != 1:
+                raise RuntimeError("检测到多台 Galaxy 相机，请指定 serial_number")
+            # 首次选定后即固定设备，开流失败时也不能切换到另一套标定。
+            self.serial_number = dev_info_list[0].get("sn") or ""
+            if self.serial_number:
+                self._logger.warning(f"未指定 serial_number，自动绑定 {self.serial_number}，请核对标定")
+        sn = self.serial_number
         if not sn or not any(info.get("sn") == sn for info in dev_info_list):
             return False
         self._cam = self._device_manager.open_device_by_sn(sn)
@@ -247,24 +264,26 @@ class GalaxyCameraDriver:
 
     def start(self) -> None:
         """正常运行时重复启动无效，停止超时后需等旧线程退出再重试。"""
-        if self._thread is not None and self._thread.is_alive():
-            if self._stop.is_set():
-                raise RuntimeError("Galaxy 采集线程正在退出，请等待设备释放后重试 start()")
-            return
-        self._load_sdk()  # 缺少 SDK 属于部署错误，仍在调用线程直接报错。
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._capture_loop, daemon=True)
-        self._thread.start()
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                if self._stop.is_set():
+                    raise RuntimeError("Galaxy 采集线程正在退出，请等待设备释放后重试 start()")
+                return
+            self._load_sdk()  # 缺少 SDK 属于部署错误，仍在调用线程直接报错。
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._capture_loop, daemon=True)
+            self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-            if self._thread.is_alive():
-                self._logger.warning("Galaxy SDK 尚未退出，等待采集线程自行释放设备")
-                return
-        else:
-            self._close_camera()  # 兼容只调用 open() 的场景
+        with self._lifecycle_lock:
+            self._stop.set()
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=2.0)
+                if self._thread.is_alive():
+                    self._logger.warning("Galaxy SDK 尚未退出，等待采集线程自行释放设备")
+                    return
+            else:
+                self._close_camera()  # 兼容只调用 open() 的场景
 
     def _close_camera(self) -> None:
         with self._lock:
@@ -295,7 +314,7 @@ class GalaxyCameraDriver:
                 if self._cam is None:
                     self.state = "connecting"
                     try:
-                        if not self.open():
+                        if not self._open_device():
                             if self._stop.is_set():
                                 break
                             raise ConnectionError("未找到指定相机")
@@ -350,6 +369,8 @@ class GalaxyCameraDriver:
         # 继承旧仓关键优化：若推理线程尚未取走上一帧，跳过耗时的 Bayer 转码
         with self._lock:
             skip = self._latest_frame is not None and not self._consumed
+            if skip:
+                self._record_valid_capture(capture_ts)
         if skip:
             self.frames_skipped += 1
             return True
@@ -382,18 +403,32 @@ class GalaxyCameraDriver:
         )
 
         with self._lock:
+            self._record_valid_capture(capture_ts)
             self._latest_frame = bgr_frame
             self._latest_ts = capture_ts
             self._consumed = False
         return True
 
-    def get_frame(self) -> Tuple[Optional[np.ndarray], float]:
-        """获取最新未消费的 BGR 图像帧及其采集单调时间戳。"""
+    def _record_valid_capture(self, stamp: float) -> None:
+        """在帧锁内计入主动跳帧，保留两次消费之间最长的采集间隔。"""
+        if self._last_valid_ts is not None:
+            self._pending_gap = max(self._pending_gap, stamp - self._last_valid_ts)
+        self._last_valid_ts = stamp
+
+    def get_frame_with_gap(self) -> Tuple[Optional[np.ndarray], float, float]:
+        """同时读取帧和采集间隔，空帧时也报告持续无图的时间。"""
         with self._lock:
             if self._stop.is_set() or self._latest_frame is None or self._consumed:
-                return None, 0.0
+                idle = 0.0 if self._last_valid_ts is None else time.perf_counter() - self._last_valid_ts
+                return None, 0.0, max(idle, self._pending_gap)
             self._consumed = True
-            return self._latest_frame, self._latest_ts
+            gap, self._pending_gap = self._pending_gap, 0.0
+            return self._latest_frame, self._latest_ts, gap
+
+    def get_frame(self) -> Tuple[Optional[np.ndarray], float]:
+        """保持相机节点和标定工具的双返回值接口。"""
+        frame, stamp, _ = self.get_frame_with_gap()
+        return frame, stamp
 
     # 离线时保存目标值，在线写入抛异常时保留原配置。
     def set_exposure(self, exposure_us: float) -> None:
@@ -417,7 +452,11 @@ class GalaxyCameraDriver:
                 selector = self._gx.GxBalanceRatioSelectorEntry
                 # SDK 分通道写入。保留每次成功写入的值，后续通道失败仍向调用方报错。
                 for i, entry in enumerate((selector.RED, selector.GREEN, selector.BLUE)):
+                    if self._stop.is_set():
+                        break
                     self._cam.BalanceRatioSelector.set(entry)
+                    if self._stop.is_set():
+                        break
                     self._cam.BalanceRatio.set(rgb[i])
                     self.wb_rgb = rgb[:i + 1] + self.wb_rgb[i + 1:]
             else:

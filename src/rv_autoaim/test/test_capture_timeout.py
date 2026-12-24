@@ -43,14 +43,14 @@ class CaptureTimeoutTests(unittest.TestCase):
     def run_frames(self, frames, times):
         node = self.node
         node._capture_stop_event.is_set.side_effect = [False] * len(frames) + [True]
-        node._camera_driver.get_frame.side_effect = frames
+        node._camera_driver.get_frame_with_gap.side_effect = frames
         clock = Mock()
         clock.perf_counter.side_effect = times
         with patch.dict(node._direct_capture_loop.__globals__, time=clock):
             node._direct_capture_loop()
 
     def test_empty_polls_reset_once_before_recovery(self):
-        self.run_frames([(None, 0), (None, 0), (None, 0)], [10.01, 10.5, 11.0])
+        self.run_frames([(None, 0, 0.01), (None, 0, 0.5), (None, 0, 1.0)], [])
         self.node.aim_solver.reset_fire_readiness.assert_called_once()
         self.node.ekf.reset.assert_called_once()
         self.node.kf_cv.reset.assert_called_once()
@@ -62,11 +62,25 @@ class CaptureTimeoutTests(unittest.TestCase):
         self.node._process_frame.side_effect = lambda *_: observed.append(
             (self.node.aim_solver.reset_fire_readiness.called, self.node._last_frame_mono)
         )
-        self.run_frames([(object(), 11.0)], [11.0, 11.0])
+        self.run_frames([(object(), 11.0, 1.0)], [11.0])
         self.assertEqual(observed, [(True, None)])
 
+    def test_slow_processing_with_continuous_capture(self):
+        self.run_frames([(object(), 10.01, 0.01)], [10.5])
+        self.node.aim_solver.reset_fire_readiness.assert_not_called()
+        self.node.ekf.reset.assert_not_called()
+
+    def test_topic_recovery_resets_before_processing(self):
+        msg = Mock(data=bytes(12), width=2, height=2, encoding="bgr8", step=6)
+        msg.header.stamp.sec = 11
+        msg.header.stamp.nanosec = 0
+        self.node._on_image(msg)
+        self.node.aim_solver.reset_fire_readiness.assert_called_once()
+        self.node.kf_cv.reset.assert_called_once()
+        self.node._process_frame.assert_called_once()
+
     def test_short_empty_poll_preserves_state(self):
-        self.run_frames([(None, 0), (object(), 10.02)], [10.01, 10.02, 10.02])
+        self.run_frames([(None, 0, 0.01), (object(), 10.02, 0.02)], [10.02])
         self.node.aim_solver.reset_fire_readiness.assert_not_called()
         self.node.ekf.reset.assert_not_called()
         self.node.kf_cv.reset.assert_not_called()

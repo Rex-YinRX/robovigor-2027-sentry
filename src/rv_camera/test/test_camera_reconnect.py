@@ -1,7 +1,7 @@
 """Offline hot-plug tests using the real capture thread and a fake gxipy."""
 from pathlib import Path
 import sys
-from threading import Event
+from threading import Barrier, Event, Thread
 import time
 import unittest
 from unittest.mock import Mock, call, patch
@@ -74,8 +74,12 @@ class ReconnectTests(unittest.TestCase):
         self.wait_for(lambda: bad.close_device.called)
         self.devices["B"] = camera(2)
         del self.devices["A"]
+        attempts = self.manager.update_device_list.call_count
+        self.wait_for(lambda: self.manager.update_device_list.call_count > attempts)
+        self.devices["A"] = camera(3)
         self.wait_for(lambda: self.driver.get_frame()[0] is not None)
-        self.assertEqual(self.driver.serial_number, "B")
+        self.devices["B"].stream_on.assert_not_called()
+        self.assertEqual(self.driver.serial_number, "A")
 
     def test_disconnect_drops_frame_and_pins_serial(self):
         first = self.devices["A"] = camera(1)
@@ -297,3 +301,68 @@ class ReconnectTests(unittest.TestCase):
         first.data_stream[0].get_image.side_effect = OSError("unplugged")
         self.wait_for(lambda: self.driver.reconnect_count == 1)
         self.assertEqual(second.BalanceRatio.set.call_args_list, [call(1.8), call(1.2), call(old_blue)])
+
+    def test_sync_reopen_and_ambiguous_serial(self):
+        self.devices.update(A=camera(1), B=camera(2))
+        with self.assertRaisesRegex(RuntimeError, "serial_number"):
+            self.driver.open()
+        self.manager.open_device_by_sn.assert_not_called()
+        self.driver.serial_number = "B"
+        for _ in range(2):
+            self.assertTrue(self.driver.open())
+            self.driver.stop()
+        self.assertEqual(self.devices["B"].close_device.call_count, 2)
+        self.devices["A"].stream_on.assert_not_called()
+
+    def test_stop_during_white_balance(self):
+        cam = self.devices["A"] = camera(1)
+        cam.BalanceRatioSelector.is_implemented.return_value = True
+        cam.BalanceRatio.set.side_effect = lambda value: self.driver._stop.set()
+        self.driver.start()
+        self.driver._thread.join(2)
+        cam.BalanceRatio.set.assert_called_once()
+        cam.stream_on.assert_not_called()
+        cam.close_device.assert_called_once()
+
+    def test_concurrent_start_has_one_worker(self):
+        gate = Barrier(3)
+        started = Event()
+        workers = []
+
+        def run():
+            workers.append(True)
+            started.set()
+            self.driver._stop.wait(3)
+
+        def start():
+            gate.wait(timeout=2)
+            self.driver.start()
+
+        with patch.object(self.driver, "_capture_loop", run):
+            threads = [Thread(target=start) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            gate.wait(timeout=2)
+            for thread in threads:
+                thread.join(2)
+            self.assertTrue(started.wait(2))
+            self.driver.stop()
+        self.assertEqual(len(workers), 1)
+
+    def test_capture_gaps_include_skips_and_recovery(self):
+        self.devices["A"] = camera(1)
+        self.assertTrue(self.driver.open())
+        with patch("rv_camera.galaxy_driver.time.perf_counter") as clock:
+            for tick in range(51):
+                clock.return_value = 10.0 + tick * 0.01
+                self.assertTrue(self.driver._capture_one())
+            frame, _, gap = self.driver.get_frame_with_gap()
+            self.assertIsNotNone(frame)
+            self.assertAlmostEqual(gap, 0.01)
+            clock.return_value = 11.0
+            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.5)
+            self.assertTrue(self.driver._capture_one())
+            clock.return_value = 11.01
+            self.assertTrue(self.driver._capture_one())
+            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.5)
+            self.assertAlmostEqual(self.driver.get_frame_with_gap()[2], 0.0)
